@@ -1,36 +1,28 @@
 ---
 name: scene-from-screenshots
-description: Use when rebuilding one or more screenshots as fixed-resolution HTML scenes with reusable graphical assets, browser pixel-diff proof, animated layers, and randomized combinations.
+description: Rebuild screenshots as fixed-resolution HTML scenes with reusable components, browser pixel diffs, and animated assembly.
 ---
 
-## Inspect and plan
+## Register the inputs
 
-1. Inspect every reference at native resolution. Inventory its dimensions, scene values, and supplied resources. Open layered art and inspect layer visibility, masks, and fonts. Record any design-note overrides.
-2. Inspect every screenshot for padding, cropping, uneven margins, canvas height, frame offset, and scale bias. Choose one shared coordinate frame. Match separated landmarks on invariant UI, such as frame corners or tile edges.
-3. Before carving, register every screenshot to that frame. Record the native canvas, visible crop, landmarks, and transform for each input: `frame_xy = scale * screenshot_xy + (dx, dy)`, measured from the top left. Check the overlay at landmarks across the frame. Resolve misalignment or document registration uncertainty before extracting affected parts.
-4. Map each part to its source, registered bounds, paint order, and scene IDs. Use supplied layers, transparent characters, backgrounds, UI images, and fonts first. For each missing shared asset (frame, ribbon, title, tile, button), carve one master from the clearest registered source. Use other views to recover missing pixels in that master. Reference the same asset in every applicable scene.
-5. Keep a separate record for each scene's backdrop, character, text, numbers, and ratings. Record expected asset sources and values directly from that scene's inputs before wiring up the page.
-6. Use PNG or lossless WebP for exact pixels and alpha. Use lossy encoding only where precision is explicitly unimportant. Pack small components loaded together into a sprite sheet when it reduces requests without inflating the initial download.
-7. For screenshot-derived assets, record unrecoverable regions, including occluded art and edges with ambiguous alpha. Name the combinations that expose each gap and cannot be verified as pixel-perfect.
+1. Inventory all screenshots, layered art, transparent assets, fonts, and design notes. Record each scene’s expected backdrop, artwork, values, and overrides from its inputs.
+2. Choose a panel crop or rebuild the dimmed surrounding screen for each input. Record the choice, reason, native canvas, and crop bounds.
+3. Before carving, inspect padding, uneven margins, clipped edges, canvas height, offset, and scale. Align every input to one shared frame using separated UI landmarks. Record each top-left transform as `frame = scale × screenshot + (dx, dy)`. Verify landmark overlays.
 
-## Build the reference scenes
+## Define and build components
 
-1. Create a fixed-size stage at each reference's native dimensions. Place layers in shared coordinates. Apply the scene’s inverse registration transform and original viewport crop to reproduce its native framing and padding. Apply explicit overrides such as a pitch-black background (`#000000`).
-2. Separate the background, frame, character containers, transparent characters, score plates, text, and rating icons. Match overlap and clipping to the reference. Inspect each character alone over contrasting colors for baked-in scenery or edge halos.
-3. Build reusable score and star-rating components driven by values. Load real fonts and match weight, baseline, spacing, and line height. Keep text editable. Bind each reference's data to the same component tree.
-4. Expose a deterministic selector for each reference with all layers settled and timers paused. Render every visible part from the component assets. Keep full reference images solely as comparison inputs.
+1. Build a parent/child tree with one definition per component. Compose a tile from a shell and named icon, value, label, and state slots. Compose a card from a frame, decoration, artwork, and rating. Reuse definitions for every instance.
+2. Bind scene data to slots. Use the state slot to select a variant of the same component, such as claimed, claimable, or locked. Keep each scene’s backdrop, artwork, and values bound to its own record.
+3. Use supplied resources first. Carve each missing shared asset once from registered views and reuse its path. Record occluded pixels and uncertain alpha edges. List every combination that exposes those regions as unverified.
+4. Inspect frames, plaques, and ribbons for fixed corners and repeatable or stretchable spans. Carve suitable art as a 9-slice master, record its insets, and verify corners and seams at each observed size.
+5. Write one compact `manifest.json` listing components, parent/child groups, slots, variants, asset paths, and scene bindings. Record registration, crop, and source bounds alongside each scene or asset.
+6. Build a fixed-resolution stage in plain HTML, CSS, and JavaScript. Apply inverse registration and the chosen crop. Separate backdrop, panel, decoration, and transparent content in observed paint order. Check alpha on contrasting backgrounds. Match real font metrics and keep text editable.
+7. Minimize files and transfers. Use PNG or lossless WebP for exact layers, lossy assets only where precision is optional, and sprite sheets when they save requests at comparable weight.
 
-## Prove the match
+## Verify and deliver
 
-For each deterministic reference, assert that the rendered backdrop and character resolve to the sources recorded for that scene and that displayed text, numbers, and ratings equal its recorded values. Fail on any substitution, even if another scene looks similar. Check these bindings before applying visual exception masks.
-
-1. Capture each selected scene in a real browser at native dimensions, 100% zoom, and device scale factor 1. Wait for image decoding and font loading. Save a lossless capture of the stage.
-2. Compare equal-size decoded pixels in the same color space at zero tolerance, including antialiased edges. Save a visible diff PNG per reference and count changed pixels. For an explicit override, retain the full diff, show the exact exception mask, verify the replacement pixels, and report the count outside the mask.
-3. Fix mismatches and recapture. Claim an exact match only for a zero count in the stated comparison area. Report unresolved differences and link each reference, capture, and diff. Limit fidelity claims to combinations with reference evidence.
-
-## Animate and deliver
-
-1. After verifying the static scenes, add a replayable assembly that reveals the background, frame, containers, characters, and score plates with their labels and stars in sequence. Preserve the verified final positions and stacking order.
-2. Show each original scene in input order before randomizing. Use the requested interval (10 seconds by default). Randomize only designated data and assets. Reuse shared UI and fonts, and honor fixed background overrides.
-3. Exercise the sequence through its first random change. Replay the assembly and repeat the reference diffs on its settled frames. Deliver the page, reusable graphics and fonts, asset plan, diff evidence, and recovery limits.
-4. When hosting is requested, deploy the page and its assets to a public URL. Open it signed out and verify the scenes, fonts, graphics, and proof links load before sharing it.
+1. Select each original scene deterministically with timers paused. Fail if rendered asset sources or slot values differ from that scene’s input record. Wait for fonts and images. Capture the settled stage in a real browser at native size, 100% zoom, and device scale factor 1.
+2. Diff against the matching reference crop in one color space at zero tolerance. Link reference, capture, and diff PNG. Report changed/compared pixels and their percentage. For requested overrides, show the full diff and exception mask, verify replacement pixels, and report the unmasked result.
+3. Report the same counts and percentages per layer against supplied layer references where available. For flattened inputs, compare visible regions by layer, label blended overlaps as composite, and mark hidden regions unverified. Fix mismatches and recapture. Claim pixel-perfect only for verified areas with zero changed pixels.
+4. Add replayable back-to-front assembly. Show original scenes in order, then randomize designated slots at the requested interval (default 10 seconds). Test the first random change and repeat settled-frame diffs after replay.
+5. Deliver the page, assets, manifest, diff evidence, and recovery limits. When hosting is requested, deploy publicly and verify the page, assets, and proof links signed out.
