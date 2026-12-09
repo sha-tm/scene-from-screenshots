@@ -1,29 +1,24 @@
 ---
 name: scene-from-screenshots
-description: Rebuild screenshots as fixed-resolution HTML scenes with reusable components, browser pixel diffs, and animated assembly.
+description: Rebuild screenshots as swappable components with browser pixel-diff proof.
 ---
 
-## Register the inputs
+## Register and measure
 
-1. Inventory all screenshots, layered art, transparent assets, fonts, and design notes. Record each scene’s expected backdrop, artwork, values, and overrides from its inputs.
-2. Choose a panel crop or rebuild the dimmed surrounding screen for each input. Record the choice, reason, native canvas, and crop bounds.
-3. Before carving, inspect padding, uneven margins, clipped edges, canvas height, offset, and scale. Align every input to one shared frame using separated UI landmarks. Record each top-left transform as `frame = scale × screenshot + (dx, dy)`. Verify landmark overlays.
+1. Inventory screenshots, resources, fonts, and overrides. Record each scene’s assets and values. Choose a panel crop or surrounding screen. Before carving, align fixed landmarks across inputs. Record native dimensions, padding, crop, and screenshot-to-frame dx/dy/scale.
+2. Render each scene as a flattened rebuild before splitting. Measure its diff against the original reference. Retain the best comparable flattened result as baseline. Fix crop, color space, override mask, and browser settings across comparisons. Pause timers, load fonts and images, and capture at native resolution, 100% zoom, DPR 1.
 
-## Define and build components
+## Build replaceable parts
 
-1. Build the tree around parts a user can replace. Give the backdrop, each character or prop, each repeated instance, and each text field an independent visibility toggle and binding. Keep placement and clipping on the receiving slot.
-2. Define each repeated component once. Instantiate it at every matching position with its own icon, value, label, and state slots. Select variants by state. Bind each original scene to its own assets and values.
-3. Use supplied resources first. Carve each missing shared asset once from registered views. Isolate each character or prop on transparency. Recover the exposed backdrop from matching source pixels. Record occlusions, uncertain edges, and combinations they leave unverified.
-4. Inspect frames, plaques, and ribbons for fixed corners and repeatable or stretchable spans. Carve suitable art as a 9-slice master, record its insets, and verify corners and seams at each observed size.
-5. Write one compact `manifest.json` listing components, parent/child groups, slots, variants, asset paths, and scene bindings. Record registration, crop, and source bounds alongside each scene or asset.
-6. Build a fixed-resolution stage in plain HTML, CSS, and JavaScript. Apply inverse registration and the chosen crop. Render parts in observed paint order. Keep any reference glow or shadow within its owning component. Check alpha on light and dark fills. Render editable text with matching font metrics.
-7. Minimize files and transfers. Use PNG or lossless WebP for exact layers, lossy assets only where precision is optional, and sprite sheets when they save requests at comparable weight.
+1. Use supplied resources first. Carve missing shared assets once. Isolate characters and props on transparency. Check cutouts on light and dark fills. Recover exposed backdrop pixels from matching views. Record occlusions, uncertain edges, and affected combinations.
+2. Bind every appearance of a character or prop, including nested copies, to one asset ID. Store scale, position, and clip per instance. Toggle instances independently. Swap artwork through the shared binding.
+3. Define each repeated component once. Bind icon, value, editable label, and state slots per instance. Select variants by state. Expose toggles and swaps for backdrops, instances, and text.
+4. Render in paint order using fixed-size HTML, CSS, JavaScript, and matching fonts. Keep glow and shadow with their owner. Nine-slice stretchable frames and ribbons. Use lossless WebP or PNG for exact layers, lossy assets where permitted, and sprites when they reduce requests.
+5. Write one compact `manifest.json` with component groups, slots, variants, asset paths, scene bindings, registration, and slice insets.
 
 ## Verify and deliver
 
-1. Select each original scene deterministically with timers paused. Fail if rendered asset sources or slot values differ from that scene’s input record. Wait for fonts and images. Capture the settled stage in a real browser at native size, 100% zoom, and device scale factor 1.
-2. Diff against the matching reference crop in one color space at zero tolerance. Link reference, capture, and diff PNG. Report changed/compared pixels and their percentage. For requested overrides, show the full diff and exception mask, verify replacement pixels, and report the unmasked result.
-3. Report the same counts and percentages per layer against supplied layer references where available. For flattened inputs, compare visible regions by layer, label blended overlaps as composite, and mark hidden regions unverified. Fix mismatches and recapture. Claim pixel-perfect only for verified areas with zero changed pixels.
-4. In a browser, exchange the backdrop, a character or prop, and one repeated instance between two scenes, one binding at a time. Toggle each replacement off and on in both scenes. Check edges, exposed pixels, slot fit, and sibling bindings. Restore originals and repeat their diffs. For one scene, use compatible instances or supplied alternates and report untested swaps.
-5. Add replayable back-to-front assembly. Show original scenes in order, then randomize designated slots at the requested interval (default 10 seconds). Test the first random change and repeat settled-frame diffs after replay.
-6. Deliver the page, assets, manifest, diff evidence, and recovery limits. When hosting is requested, deploy publicly and verify the page, assets, and proof links signed out.
+1. Assert original bindings. After each split, diff the settled scene against its reference at zero tolerance. Report baseline/current changed pixels, percentages of compared area, and signed delta per scene and part using identical visible regions. Mark blended overlaps as composite.
+2. If a split increases local or scene mismatches, recover that part’s source pixels, cut along its true alpha edge, and retest. Require each part and scene to match or beat baseline. Link reference, capture, diff PNG, and override mask. Reserve pixel-perfect claims for zero mismatches.
+3. Exchange backdrops, shared artwork, and one repeated instance separately. Verify every scaled copy updates, edges stay clean, and unrelated slots retain their data. For one scene, use available alternates and identify untested swaps. Restore originals and repeat diffs.
+4. Replay layered assembly, show originals in order, then randomize designated slots every 10 seconds or as requested. Test one cycle. Deliver page, assets, manifest, and proof. When hosting is requested, verify public access signed out.
