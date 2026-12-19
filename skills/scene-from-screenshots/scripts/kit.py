@@ -7,6 +7,7 @@ import html
 import json
 import mimetypes
 import os
+import platform
 from pathlib import Path
 import re
 import shutil
@@ -17,7 +18,7 @@ import zipfile
 from PIL import Image, ImageChops, ImageDraw
 
 HERE = Path(__file__).resolve().parent
-ID = re.compile(r"[a-z][a-z0-9-]*\Z")
+ID = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*\Z")
 COLOR = re.compile(r"#[\da-fA-F]{6}\Z")
 
 
@@ -106,7 +107,6 @@ class Kit:
         require(self.data.get("version") == 1, "Specify version: 1")
         self.assets = {}
         self.fonts = {}
-        self.instances = Counter()
         self.expanded_count = 0
 
     def files(self):
@@ -179,6 +179,7 @@ class Kit:
                         require(bindings is not None and value[1:] in bindings, f"Unbound slot: {value}")
                         value = bindings[value[1:]]
                     slots[key] = value
+                require(not children, f"Component instance cannot override children: {name}")
                 children = self.expand(definition["nodes"], slots, (*chain, component), level+1)
                 node["class"] = " ".join(filter(None, (definition.get("class"), node.get("class"))))
             else:
@@ -187,6 +188,76 @@ class Kit:
             node.pop("slots", None)
             result.append(node)
         return result
+
+    def build(self):
+        self.files()
+        scenes, references = [], {}
+        ids = set()
+        require(self.data["scenes"], "At least one scene is required")
+        for scene in self.data["scenes"]:
+            key = ident(scene["id"])
+            require(key not in ids, f"Duplicate scene: {key}")
+            ids.add(key)
+            size = w, h = integers(scene["size"], 2, 1)
+            require(w*h <= 24_000_000, "Scene too large")
+            layout = scene.get("layout", "fixed")
+            require(layout in {"fixed", "responsive"}, f"Invalid layout: {layout}")
+            label = scene.get("title", key)
+            background = color(scene.get("background", "#ffffff"))
+            layers = self.expand(scene["nodes"])
+            views = []
+            if "reference" in scene:
+                views.append({"id": "native", "file": scene["reference"], "size": size})
+            for view in scene.get("views", []):
+                require(view["id"] not in {"native", "reflow-390"}, f"Reserved view ID: {view['id']}")
+                views.append(view)
+            for view in views:
+                name = ident(view["id"])
+                require((key, name) not in references, f"Duplicate view: {key}/{name}")
+                vw, vh = integers(view["size"], 2, 1)
+                path = local(self.src, view["file"], {".png", ".jpg", ".jpeg", ".webp"})
+                image = rgb(path)
+                require(image.size == (vw, vh), f"Reference size mismatch: {key}/{name}")
+                references[(key, name)] = (vw, vh, image)
+            scenes.append({"id": key, "title": label, "size": size, "layout": layout,
+                           "background": background, "registration": scene.get("registration"), "layers": layers})
+        counts = Counter(n["asset"] for scene in scenes for n in walk(scene["layers"]) if "asset" in n)
+        for asset, count in counts.items():
+            self.assets[asset]["instances"] = count
+        manifest = {"version": 1, "title": self.data.get("title", "Scene resource kit"),
+                    "assets": self.assets, "fonts": self.fonts, "scenes": scenes,
+                    "components": self.data.get("components", {}), "notes": self.data.get("notes", [])}
+        return manifest, references
+
+
+def walk(nodes):
+    for node in nodes:
+        yield node
+        yield from walk(node["children"])
+
+
+class SceneHTML:
+    """One renderer; callers supply either relative or inline resource URLs."""
+    def __init__(self, manifest, url, font_url):
+        self.assets = manifest["assets"]
+        self.fonts = manifest["fonts"]
+        self.url = url
+        self.font_css = "\n".join(
+            f"@font-face{{font-family:kit-{ident(key)};font-weight:{f['weight']};src:url('{font_url(f['file'])}')}}"
+            for key, f in self.fonts.items()
+        )
+
+    def page(self, scene):
+        w, h = scene["size"]
+        layout = scene["layout"]
+        frame = f"width:{w}px;height:{h}px" if layout == "fixed" else f"max-width:{w}px;min-height:{h}px"
+        markup = self.render(scene["layers"])
+        return f'''<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'self' file: data: 'unsafe-inline'; font-src data:">
+<title>{esc(scene["title"])}</title><link rel="stylesheet" href="{esc(self.url("scene.css"))}"><style>{self.font_css}</style>
+<link rel="stylesheet" href="{esc(self.url("theme.css"))}">
+<main class="scene {layout}" style="{frame};background:{color(scene["background"])}">{markup}</main></html>'''
 
     def render(self, nodes, prefix=""):
         parts = []
@@ -209,9 +280,8 @@ class Kit:
                 definition = self.assets[asset_id]
                 variant = n.get("variant", next(iter(definition["variants"])))
                 asset = definition["variants"][variant]
-                url = "../" + asset["file"]
+                url = self.url(asset["file"])
                 attrs += [f'data-asset="{esc(asset_id)}"', f'data-variant="{esc(variant)}"']
-                self.instances[asset_id] += 1
             if kind == "slice":
                 require("asset" in n, "Slice requires an asset")
                 t, r, b, l = integers(n["insets"], 4)
@@ -222,7 +292,7 @@ class Kit:
                 if "box" in n:
                     require(w >= l+r and h >= t+b, "Slice box is smaller than its fixed insets")
                 style += [f"border-width:{t}px {r}px {b}px {l}px;border-style:solid;border-color:transparent",
-                          f"border-image-source:url('{url}')", f"border-image-slice:{t} {r} {b} {l}" +
+                          f"min-width:{l+r}px;min-height:{t+b}px", f"border-image-source:url('{url}')", f"border-image-slice:{t} {r} {b} {l}" +
                           (" fill" if fill_slice else "")]
             content = self.render(n["children"], node_id)
             tag = "div"
@@ -253,61 +323,9 @@ class Kit:
             parts += [f"<{tag} {' '.join(attrs)}>" + (f"{content}</{tag}>" if tag != "img" else "")]
         return "\n".join(parts)
 
-    def build(self):
-        self.files()
-        rules = []
-        for key, f in self.fonts.items():
-            name = Path(f["file"]).suffix[1:].lower()
-            payload = base64.b64encode((self.out / f["file"]).read_bytes()).decode("ascii")
-            rules.append(f"@font-face{{font-family:kit-{key};font-weight:{f['weight']};"
-                         f"src:url('data:font/{name};base64,{payload}')}}")
-        fonts = "\n".join(rules)
-        scenes, references = [], {}
-        ids = set()
-        require(self.data["scenes"], "At least one scene is required")
-        for scene in self.data["scenes"]:
-            key = ident(scene["id"])
-            require(key not in ids, f"Duplicate scene: {key}")
-            ids.add(key)
-            size = w, h = integers(scene["size"], 2, 1)
-            require(w*h <= 24_000_000, "Scene too large")
-            layout = scene.get("layout", "fixed")
-            require(layout in {"fixed", "responsive"}, f"Invalid layout: {layout}")
-            label = scene.get("title", key)
-            background = color(scene.get("background", "#ffffff"))
-            layers = self.expand(scene["nodes"])
-            markup = self.render(layers)
-            frame = f"width:{w}px;height:{h}px" if layout == "fixed" else f"max-width:{w}px;min-height:{h}px"
-            page = f'''<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'self' file: data: 'unsafe-inline'; font-src data:">
-<title>{esc(label)}</title><link rel="stylesheet" href="../scene.css"><style>{fonts}</style>
-<link rel="stylesheet" href="../theme.css">
-<main class="scene {layout}" style="{frame};background:{background}">{markup}</main></html>'''
-            (self.out / f"scenes/{key}.html").write_text(page, encoding="utf-8")
-            views = []
-            if "reference" in scene:
-                views.append({"id": "native", "file": scene["reference"], "size": size})
-            views.extend(scene.get("views", []))
-            for view in views:
-                name = ident(view["id"])
-                require((key, name) not in references, f"Duplicate view: {key}/{name}")
-                vw, vh = integers(view["size"], 2, 1)
-                path = local(self.src, view["file"], {".png", ".jpg", ".jpeg", ".webp"})
-                image = rgb(path)
-                require(image.size == (vw, vh), f"Reference size mismatch: {key}/{name}")
-                references[(key, name)] = (vw, vh, image)
-            scenes.append({"id": key, "title": label, "size": size, "layout": layout,
-                           "registration": scene.get("registration"), "layers": layers})
-        for asset, count in self.instances.items():
-            self.assets[asset]["instances"] = count
-        manifest = {"version": 1, "title": self.data.get("title", "Scene resource kit"),
-                    "assets": self.assets, "fonts": self.fonts, "scenes": scenes,
-                    "components": self.data.get("components", {}), "notes": self.data.get("notes", [])}
-        return manifest, references
-
 
 def check_variants(page, assets):
+    page.evaluate("() => {" + (HERE / "bind-asset.js").read_text(encoding="utf-8") + "}")
     return page.evaluate("""async assets => {
       const placements = [...document.querySelectorAll("[data-asset]")];
       const layout = () => [...document.querySelectorAll("[data-layer]")].map(n => {
@@ -324,17 +342,13 @@ def check_variants(page, assets):
           const image = new Image();
           image.src = "../" + v.file;
           await image.decode();
-          for (const node of nodes) {
-            if (node.tagName === "IMG") node.setAttribute("src", image.getAttribute("src"));
-            else node.style.borderImageSource = 'url("' + image.getAttribute("src") + '")';
-          }
+          nodes.forEach(node => bindAsset(node, image.getAttribute("src")));
           await Promise.all(nodes.filter(n => n.tagName === "IMG").map(n => n.decode()));
           if (JSON.stringify(layout()) !== starting) throw Error("Variant changes layout or text: " + id);
         }
         for (const node of nodes) {
           const v = assets[id].variants[node.dataset.variant];
-          if (node.tagName === "IMG") node.setAttribute("src", "../" + v.file);
-          else node.style.borderImageSource = 'url("../' + v.file + '")';
+          bindAsset(node, "../" + v.file);
         }
         await Promise.all(nodes.filter(n => n.tagName === "IMG").map(n => n.decode()));
         checked[id] = {variants: variants.length, placements: nodes.length};
@@ -345,7 +359,7 @@ def check_variants(page, assets):
 
 def capture(out, manifest, refs, executable):
     from playwright.sync_api import sync_playwright
-    proof = {"dpr": 1, "views": {}, "checks": {}}
+    proof = {"dpr": 1, "platform": platform.system(), "arch": platform.machine(), "views": {}, "checks": {}}
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=executable)
         proof["chromium"] = browser.version
@@ -362,8 +376,7 @@ def capture(out, manifest, refs, executable):
             if not any(name == "native" for name, *_ in candidates):
                 candidates.insert(0, ("native", *scene["size"], None))
             if scene["layout"] == "responsive" and not any(w == 390 for _, w, *_ in candidates):
-                require(not any(name == "reflow-390" for name, *_ in candidates), "reflow-390 is reserved")
-                candidates.append(("reflow-390", 390, scene["size"][1], None))
+                        candidates.append(("reflow-390", 390, scene["size"][1], None))
             for name, w, h, reference in candidates:
                 page.set_viewport_size({"width": w, "height": h})
                 page.goto((out / f"scenes/{key}.html").as_uri())
@@ -409,8 +422,8 @@ def capture(out, manifest, refs, executable):
 
 
 def gating(proof, baseline):
-    require(baseline["dpr"] == proof["dpr"] and baseline["chromium"] == proof["chromium"],
-            "Baseline uses a different capture configuration")
+    require(all(baseline.get(k) == proof[k] for k in ("dpr", "chromium", "platform", "arch")),
+            "Baseline uses a different capture configuration (browser, DPR, OS or architecture)")
     compared = 0
     for name, old in baseline["views"].items():
         if not old["has_reference"]:
@@ -445,39 +458,59 @@ def resource_uri(path):
     return "data:" + kind + ";base64," + base64.b64encode(path.read_bytes()).decode("ascii")
 
 
+def resource_paths(manifest, proof):
+    paths = {"scene.css", "theme.css", "manifest.json", "proof.json"}
+    paths.update(v["file"] for a in manifest["assets"].values() for v in a["variants"].values())
+    paths.update(f[k] for f in manifest["fonts"].values() for k in ("file", "license"))
+    paths.update(v[k] for v in proof["views"].values()
+                 for k in ("render", "reference", "difference") if k in v)
+    return paths
+
+
+def kit_file(root, name):
+    rel = Path(name)
+    require(not rel.is_absolute() and ".." not in rel.parts, "Kit path must be relative")
+    path = root / rel
+    require(path.is_file() and path.resolve() == path, f"Missing kit file or symbolic link: {name}")
+    return path
+
+
 def demo(manifest, proof, out, standalone=False):
     html_source = (HERE / "demo.html").read_text(encoding="utf-8")
-    pages = {s["id"]: (out / f"scenes/{s['id']}.html").read_text(encoding="utf-8") for s in manifest["scenes"]}
-    payload = {"manifest": manifest, "proof": proof, "pages": pages}
+    payload = {"manifest": manifest, "proof": proof}
     if standalone:
-        styles = {f"../{name}": resource_uri(out / name) for name in ("theme.css", "scene.css")}
-        files = {f.relative_to(out).as_posix(): resource_uri(f)
-                 for folder in ("assets", "proof", "fonts") for f in (out / folder).iterdir() if f.is_file()}
-        for name in ("manifest.json", "proof.json"):
-            files[name] = resource_uri(out / name)
+        files = {path: resource_uri(kit_file(out, path)) for path in sorted(resource_paths(manifest, proof))}
+        renderer = SceneHTML(manifest, files.__getitem__, files.__getitem__)
+        payload["pages"] = {s["id"]: renderer.page(s) for s in manifest["scenes"]}
         payload["files"] = files
-        payload["styles"] = styles
         html_source = html_source.replace('<link rel="stylesheet" href="demo.css">',
             '<style>' + (HERE / "demo.css").read_text(encoding="utf-8") + '</style>')
-        html_source = html_source.replace('<script defer src="demo.js"></script>', "")
-        html_source = html_source.replace('</body>',
-            '<script>' + (HERE / "demo.js").read_text(encoding="utf-8") + '</script></body>')
+        for name in ("bind-asset.js", "demo.js"):
+            html_source = html_source.replace(f'<script defer src="{name}"></script>', "")
+            html_source = html_source.replace('</body>',
+                '<script>' + (HERE / name).read_text(encoding="utf-8") + '</script></body>')
     else:
-        shutil.copyfile(HERE / "demo.css", out / "demo.css")
-        shutil.copyfile(HERE / "demo.js", out / "demo.js")
+        payload["pages"] = {s["id"]: kit_file(out, f"scenes/{ident(s['id'])}.html").read_text(encoding="utf-8")
+                            for s in manifest["scenes"]}
+        for name in ("demo.css", "bind-asset.js", "demo.js"):
+            shutil.copyfile(HERE / name, out / name)
     data = json.dumps(payload, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c")
     return html_source.replace("@DATA@", data)
 
 
-def archive(out, dest):
+def archive(out, dest, manifest, proof):
     require(not dest.exists() and not dest.is_relative_to(out), "Choose a new ZIP path outside the kit")
-    with zipfile.ZipFile(dest, "x", compression=zipfile.ZIP_DEFLATED) as z:
-        for path in sorted(out.rglob("*")):
-            require(not path.is_symlink(), "Refusing to archive symbolic links")
-            if path.is_file():
-                info = zipfile.ZipInfo(path.relative_to(out).as_posix())
+    paths = resource_paths(manifest, proof) | {"index.html", "demo.css", "demo.js", "bind-asset.js"}
+    paths.update(f"scenes/{ident(scene['id'])}.html" for scene in manifest["scenes"])
+    files = [(name, kit_file(out, name)) for name in sorted(paths)]
+    with tempfile.TemporaryDirectory(prefix=".archive-", dir=dest.parent) as temp:
+        staged = Path(temp) / "kit.zip"
+        with zipfile.ZipFile(staged, "x", compression=zipfile.ZIP_DEFLATED) as z:
+            for name, path in files:
+                info = zipfile.ZipInfo(name)
                 info.external_attr = 0o644 << 16
                 z.writestr(info, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+        staged.rename(dest)
 
 
 def main():
@@ -507,12 +540,12 @@ def main():
     if args.command in {"archive", "preview"}:
         src = args.kit.resolve()
         require((src / "manifest.json").is_file() and (src / "index.html").is_file(), "Not a built kit")
+        manifest = json.loads(kit_file(src, "manifest.json").read_text(encoding="utf-8"))
+        proof = json.loads(kit_file(src, "proof.json").read_text(encoding="utf-8"))
         if args.command == "archive":
-            archive(src, args.output.resolve())
+            archive(src, args.output.absolute(), manifest, proof)
         else:
             require(args.output.suffix.lower() == ".html", "Preview output must end in .html")
-            manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
-            proof = json.loads((src / "proof.json").read_text(encoding="utf-8"))
             content = demo(manifest, proof, src, standalone=True)
             with args.output.open("x", encoding="utf-8") as file:
                 file.write(content)
@@ -525,6 +558,9 @@ def main():
         stage.mkdir()
         manifest, refs = Kit(args.spec.resolve(), stage).build()
         validate_assets(manifest, refs, stage)
+        renderer = SceneHTML(manifest, lambda path: "../" + path, lambda path: resource_uri(stage / path))
+        for scene in manifest["scenes"]:
+            (stage / f"scenes/{scene['id']}.html").write_text(renderer.page(scene), encoding="utf-8")
         proof = capture(stage, manifest, refs, browser)
         if args.baseline:
             gating(proof, json.loads(args.baseline.read_text(encoding="utf-8")))

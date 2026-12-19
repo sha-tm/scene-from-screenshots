@@ -25,7 +25,9 @@ jobs:
           python -m pip install -r skills/scene-from-screenshots/scripts/requirements.txt
           python -m playwright install-deps chromium
       - name: Install runtime and Chromium
-        run: python skills/scene-from-screenshots/scripts/install.py --venv .venv
+        run: |
+          python skills/scene-from-screenshots/scripts/install.py --venv .venv --skills-dir .test-skills
+          .venv/bin/python .test-skills/scene-from-screenshots/scripts/kit.py doctor
       - name: Build, test and export the example
         run: .venv/bin/python tests/smoke.py --keep example-output
       - uses: actions/upload-artifact@v4

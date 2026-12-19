@@ -92,3 +92,7 @@ Repo regression test: run `python tests/smoke.py --browser /path/to/chromium`
 from the repo using the installed Python, or omit `--browser` with the
 installer's pinned browser. Generates a synthetic fixture unless `--keep DIR`
 is passed to retain the sample kit for inspection.
+
+Use sRGB reference exports for meaningful RGB comparisons. The baseline also
+locks OS and CPU architecture; use the same installed system fonts when the
+scene relies on one. Prefer bundled fonts for measurement.

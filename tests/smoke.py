@@ -1,5 +1,6 @@
 """Contract and browser tests through the public CLI and offline review page."""
 import argparse
+import base64
 import copy
 from contextlib import nullcontext
 import io
@@ -63,6 +64,7 @@ def project(path, font=None, license_file=None):
 .promo-art { display:grid; place-items:center; min-height:200px; border-radius:16px;
   background:radial-gradient(ellipse at 60% 40%,#4c6875,#243047 65%,#21283e) }
 .promo-art img { width:80px }
+.exact-overlay { height:24px }
 @media(max-width:500px) { .promo { grid-template-columns:1fr; padding:12px } }
 """, encoding="utf-8")
     badge = {"id":"badge","kind":"art","asset":"badge","variant":"gold","box":[387,92,64,64],"alt":"Reserve badge"}
@@ -96,7 +98,9 @@ def project(path, font=None, license_file=None):
            {"id":"tagline","kind":"text","class":"details","text":"A small reserve. A longer flight."},
            {"id":"cta","kind":"button","class":"claim","text":"View the kit"}]},
           {"id":"art","class":"promo-art","children":[{"id":"badge","kind":"art","asset":"badge","alt":"Reserve badge"}]}]}]},
-        {"id":"exact","title":"Exactness control","size":[32,24],"background":"#224477","reference":"exact.png","nodes":[]}
+        {"id":"exact","title":"Exactness control","size":[32,24],"background":"#224477","reference":"exact.png","nodes":[
+            {"id":"underlay","fill":"#d34c55","box":[0,0,32,24]},
+            {"id":"overlay","kind":"text","class":"exact-overlay","text":"","fill":"#224477"}]}
       ]}
     if font:
         import shutil
@@ -141,24 +145,34 @@ def loop(root, browser, font, license_file):
     assert (kit/"proof.json").read_bytes() == (next_kit/"proof.json").read_bytes()
     assert (kit/"index.html").read_bytes() == (next_kit/"index.html").read_bytes()
     assert Image.open(kit/"assets/reference-detail--original.png").getpixel((0,0))[3] == 0
+    (kit/"assets/private-backup.txt").write_text("extra-not-for-delivery")
     run("preview",kit,root/"review.html")
+    assert "private-backup.txt" not in (root/"review.html").read_text()
+    assert "ZXh0cmEtbm90LWZvci1kZWxpdmVyeQ==" not in (root/"review.html").read_text()
     run("archive",kit,root/"kit.zip")
     run("archive",next_kit,root/"second.zip")
     assert (root/"kit.zip").read_bytes() == (root/"second.zip").read_bytes()
     with zipfile.ZipFile(root/"kit.zip") as packed:
         assert packed.testzip() is None
+        assert "assets/private-backup.txt" not in packed.namelist()
         assert {"index.html","manifest.json","proof.json","scenes/cargo.html","assets/badge--gold.png"} <= set(packed.namelist())
     for name, error, mutate in [
         ("reference-copy","Reference cannot be shipped",lambda d: d["assets"]["space"]["variants"]["stars"].update(file="reference.png")),
         ("traversal","Missing or unsupported",lambda d: d["assets"]["space"]["variants"]["stars"].update(file="../kit/proof/cargo--native-reference.png")),
+        ("ambiguous-id","Invalid ID",lambda d: d["assets"].update({"a--b":d["assets"]["badge"]})),
+        ("reserved-view","Reserved view ID",lambda d: d["scenes"][1].update(views=[{"id":"native"}])),
         ("bad-slice","Slice insets exceed",lambda d: d["scenes"][0]["nodes"][1].update(insets=[16,16,16,16])),
-        ("regression","Regression in exact/native",lambda d: d["scenes"][2].update(background="#224478"))
+        ("regression","Regression in exact/native",lambda d: d["scenes"][2]["nodes"][1].update(fill="#224478"))
     ]:
         invalid = copy.deepcopy(data)
         mutate(invalid)
         write(src/(name+".json"),invalid)
         run("build",src/(name+".json"),root/name,"--baseline",kit/"proof.json",expect_error=error)
         assert not (root/name).exists()
+    different = {**proof, "platform": "other-os"}
+    write(root/"other-proof.json",different)
+    run("build",spec,root/"other-platform","--baseline",root/"other-proof.json",
+        expect_error="different capture configuration")
     if font:
         (src/("label"+font.suffix)).write_bytes(b"bad")
         run("build",spec,root/"broken-font",expect_error="Bundled font did not cover")
@@ -198,6 +212,7 @@ def loop(root, browser, font, license_file):
         expect(frame.locator('[src="../assets/badge--gold.png"]')).to_have_count(2)
         page.get_by_label("UI off").check()
         expect(frame.locator('[data-layer="chrome"]')).to_be_hidden()
+        expect(fixed).to_have_css("background-color","rgb(255, 255, 255)")
         page.get_by_role("button",name="Replay layers").click()
         expect(frame.get_by_text("Flight reserve")).to_be_visible()
         page.get_by_label("Scene",exact=True).select_option("promo")
@@ -234,7 +249,13 @@ def main():
     if args.keep:
         args.keep.mkdir()
     with (nullcontext(str(args.keep.resolve())) if args.keep else tempfile.TemporaryDirectory()) as path:
-        loop(Path(path),args.browser,args.font,args.license)
+        font, license_file = args.font, args.license
+        if not font:
+            fixtures = Path(__file__).with_name("fixtures")
+            font = Path(path) / "fixture.woff"
+            font.write_bytes(base64.b64decode((fixtures / "inter-fixture.woff.b64").read_bytes()))
+            license_file = fixtures / "OFL.txt"
+        loop(Path(path),args.browser,font,license_file)
     print("PASS: offline builds, gate, archive, layer replay, swaps, text edits, mobile and downloads")
 
 

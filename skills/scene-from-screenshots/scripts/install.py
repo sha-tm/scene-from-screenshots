@@ -36,17 +36,19 @@ def main():
     python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     subprocess.run([python, "-m", "pip", "--disable-pip-version-check", "install",
                     "--only-binary=:all:", "-r", HERE / "requirements.txt"], check=True)
+    browser_env = {**os.environ}
+    browser_env.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(env / ".browsers"))
     if not args.browser:
         subprocess.run([python, "-m", "playwright", "install", "chromium", "--only-shell"],
-                       check=True, env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(env / ".browsers")})
+                       check=True, env=browser_env)
     scripts = HERE
     browser_args = ["--browser", str(args.browser.resolve())] if args.browser else []
-    subprocess.run([python, HERE / "kit.py", *browser_args, "doctor"], check=True)
+    subprocess.run([python, HERE / "kit.py", *browser_args, "doctor"], check=True, env=browser_env)
     if target and target != SKILL:
         shutil.copytree(SKILL, target, ignore=shutil.ignore_patterns(
             ".venv", ".browsers", "__pycache__", env.name if env.is_relative_to(SKILL) else ".git"))
         scripts = target / "scripts"
-    command = [str(python), str(scripts / "kit.py"), *browser_args, "--help"]
+    command = [str(python), str(scripts / "kit.py"), *browser_args]
     quote = subprocess.list2cmdline if os.name == "nt" else shlex.join
     print("Scene kit command:", quote(command))
 

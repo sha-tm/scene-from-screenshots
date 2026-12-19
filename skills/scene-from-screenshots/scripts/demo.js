@@ -1,5 +1,5 @@
 "use strict";
-const {manifest, proof, pages, files, styles} = JSON.parse(document.getElementById("kit-data").textContent);
+const {manifest, proof, pages, files} = JSON.parse(document.getElementById("kit-data").textContent);
 const by = id => document.getElementById(id);
 const url = path => files?.[path] || path;
 const sceneAsset = path => files?.[path] || "../" + path;
@@ -29,7 +29,7 @@ function draw() {
   if (!frameDoc) return;
   const main = frameDoc.querySelector(".scene");
   if (main) {
-    if (isolated || ui.checked || replay !== null) main.style.setProperty("background", "transparent", "important");
+    if (isolated || replay !== null) main.style.setProperty("background", "transparent", "important");
     else main.style.background = main.dataset.originalFill || "";
   }
   for (const [i, node] of list.entries()) {
@@ -40,8 +40,7 @@ function draw() {
     node.style.visibility = hidden ? "hidden" : isolated ? "visible" : "";
     if (asset) {
       const file = manifest.assets[asset].variants[swaps.get(asset) || node.dataset.variant].file;
-      if (node.tagName === "IMG") node.setAttribute("src", sceneAsset(file));
-      else node.style.borderImageSource = 'url("' + sceneAsset(file) + '")';
+      bindAsset(node, sceneAsset(file));
     }
     const original = node.dataset.originalText;
     if (original !== undefined) node.textContent = edits.get(scene.id + "/" + key) ?? original;
@@ -102,9 +101,6 @@ function load() {
   const assembly = by("open-scene");
   let page = pages[scene.id];
   if (files) {
-    for (const [path, data] of Object.entries(styles)) page = page.replace('href="' + path + '"', 'href="' + data + '"');
-    page = page.replaceAll(/(src="|border-image-source:url\(&#x27;)\.\.\/(assets\/[a-z0-9-]+\.png)(?="|&#x27;)/g,
-      (_, prefix, path) => prefix + url(path));
     assembly.href = "data:text/html;charset=utf-8," + encodeURIComponent(page);
     assembly.download = scene.id + "-preview.html";
     assembly.textContent = "Download assembly preview ↓";
@@ -175,12 +171,14 @@ for (const [name, font] of Object.entries(manifest.fonts)) {
 for (const note of manifest.notes) by("notes").append(make("li", note));
 select.onchange = load;
 capture.onchange = showCapture;
-ui.onchange = () => { stop(); draw(); };
+ui.onchange = () => {
+  stop(); layer.value = ""; by("edit-label").hidden = true; draw();
+};
 by("matte").onchange = e => {
   preview.dataset.matte = by("assets").dataset.matte = e.target.value;
 };
 layer.onchange = () => {
-  stop();
+  stop(); ui.checked = false;
   const node = nodes().find(n => n.dataset.layer === layer.value);
   by("edit-label").hidden = node?.dataset.originalText === undefined;
   by("edit").value = node?.textContent || "";
