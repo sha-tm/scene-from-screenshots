@@ -316,9 +316,11 @@ class SceneHTML:
                 typography=n.get("typography")
                 tx=ty=0
                 if typography is not None:
-                    require(isinstance(typography,dict) and set(typography) <= {"size","leading","x","y","align","tracking","word_spacing"},
+                    require(isinstance(typography,dict) and set(typography) <= {"size","leading","x","y","align","tracking","word_spacing","ink"},
                             "Invalid live typography properties")
                     style.append("font-synthesis:none")
+                    if "ink" in typography:
+                        style.append(f"color:{color(typography['ink'])}")
                     for key,prop in (("size","font-size"),("leading","line-height")):
                         if key in typography:
                             value=typography[key]

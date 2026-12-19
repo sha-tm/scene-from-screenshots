@@ -250,3 +250,15 @@ reproduce the approved pixels without regression. Read `type_fit` in
 inside the changed typography footprint. A no-op is a valid result, not a
 claim that no better font exists. With both `--type-fit --graphic-fit`, the
 graphics stage starts from the verified best typography spec.
+
+### Accuracy polish: solid ink and phase
+
+On a verified matching flat backdrop, repeated solid native ink pixels from
+independent positions may propose a plain live CSS text color. Mixed ink,
+overlays, clipping, a different backdrop or insufficient core pixels make
+it uncertain and leave color alone. This pass never alters the backdrop,
+copies a reference patch or claims to recover a proprietary source font.
+Nearby fractional placement phases may be rescored with the same full-view
+proof. A candidate may produce exactly the same pixels at more than one
+phase; the result proves the tested pixels rather than unique source CSS.
+One-level channel differences still count as changed pixels.

@@ -36,6 +36,8 @@ jobs:
         run: .venv/bin/python tests/graphic_fit.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
       - name: Test live typography through installed CLI
         run: .venv/bin/python tests/type_fit.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
+      - name: Test calibrated text paint and phase through installed CLI
+        run: .venv/bin/python tests/type_paint.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
       - uses: actions/upload-artifact@v4
         with:
           name: example-scene-kit-${{ matrix.os }}

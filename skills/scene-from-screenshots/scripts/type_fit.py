@@ -16,6 +16,7 @@ from playwright.sync_api import sync_playwright
 from geometry import collateral, error, magnitude, pixel_delta, read_rgb, scene_capture
 from graphic_fit import path_ok, require, target
 from trial import read_json, run_trial, save_state
+from type_paint import infer_ink
 
 MAX_GROUPS = 3
 MAX_MEMBERS = 12
@@ -184,7 +185,7 @@ def weight_regresses(region):
     return ink.get("status")=="verified" and ink["after_error_ratio"]>ink["before_error_ratio"]
 
 
-def variation(node, base, shape, dx=0, dy=0):
+def variation(node, base, shape, dx=0, dy=0, ink=None):
     font, size, leading, align, tracking, word = shape
     result=dict(node)
     config=dict(node.get("typography") or {})
@@ -204,6 +205,8 @@ def variation(node, base, shape, dx=0, dy=0):
         config["y"]=config.get("y",0)+dy
     if align:
         config["align"]=align
+    if ink:
+        config["ink"]=ink
     if config or font:
         result["typography"]=config
     return result
@@ -298,11 +301,25 @@ class View:
         state=self.page.evaluate(JS_STATE,[self.paths,False])
         return same_layout(self.base,state,self.wrap,template)
 
-    def candidate(self,shape,dx=0,dy=0,*,verify=False):
+    def paint_guesses(self, image):
+        result={}
+        for path,x,y,w,h in self.base["geometry"]:
+            if path not in self.paths:
+                continue
+            l,t,r,b=self.clip
+            box=(max(0,int(x)-l-3),max(0,int(y)-t-3),
+                 min(r-l,int(x+w+1)-l+3),min(b-t,int(y+h+1)-t+3))
+            if box[2]-box[0]<8 or box[3]-box[1]<8:
+                continue
+            result[self.scene,path]=infer_ink(image.crop(box),self.clip_ref.crop(box),
+                                             self.clip_under.crop(box))
+        return result
+
+    def candidate(self,shape,dx=0,dy=0,*,verify=False,inks=None):
         markup=[]
         try:
             for path,node,metrics in zip(self.paths,self.nodes,self.base["text"]):
-                changed=variation(node,metrics,shape,dx,dy)
+                changed=variation(node,metrics,shape,dx,dy,(inks or {}).get((self.scene,path)))
                 prefix=path.rpartition("/")[0]
                 markup.append(self.renderer.render([changed],prefix))
         except ValueError:
@@ -537,15 +554,15 @@ def optimize(views, group, progress=lambda _:None):
     def rank(row):
         return row[0],row[1],str(row[2]),row[3:]
 
-    def verify(candidate):
+    def verify(candidate,inks=None):
         nonlocal first
         _,_,shape,dx,dy=candidate
-        key=(shape,dx,dy)
+        key=(shape,dx,dy,tuple(sorted((inks or {}).items())))
         if key in verified_cache:
             return verified_cache[key]
         values={}
         for name,view in views.items():
-            score=view.candidate(shape,dx,dy,verify=True)
+            score=view.candidate(shape,dx,dy,verify=True,inks=inks)
             if score is None:
                 break
             values[name]=score
@@ -553,7 +570,7 @@ def optimize(views, group, progress=lambda _:None):
         if len(values)==len(views) and sum(x[0] for x in values.values())<0:
             answer=(sum(x[0] for x in values.values()),sum(x[1] for x in values.values()),
                     shape,dx,dy,{name:x[2] for name,x in values.items()},
-                    {name:x[3] for name,x in values.items()})
+                    {name:x[3] for name,x in values.items()},inks or {})
             if first is None:
                 first={"seconds":round(perf_counter()-started,3),"shift_px":[dx,dy],
                        "tracking_delta_px":shape[4],"word_spacing_delta_px":shape[5],
@@ -638,7 +655,55 @@ def optimize(views, group, progress=lambda _:None):
             finalists.extend(fine)
             verified.extend(answer for candidate in fine if (answer:=verify(candidate)))
     verified.sort(key=final_rank)
-    return verified,{"browser_shapes":len(seen),"browser_finalists":len(finalists),
+    # A short accuracy-only polish: calibrate solid ink only where all views
+    # of each member agree, then recheck nearby fractional glyph phases.
+    best=verified[0] if verified else None
+    paint_trials=[]
+    if not best or any(v and v["after_changed_pixels"] for v in best[6].values()):
+        shape,x,y=best[2:5] if best else (ZERO,0,0)
+        proposals={}
+        for view in views.values():
+            im=view.candidate(shape,x,y)
+            if im is not None:
+                for key,calibration in view.paint_guesses(im).items():
+                    proposals.setdefault(key,[]).append(calibration)
+        for key,values in proposals.items():
+            matching=sum(v.scene==key[0] for v in views.values())
+            color=values[0][0]
+            accepted=bool(color and len(values)==matching and all(v[0]==color for v in values))
+            paint_trials.append({"scene":key[0],"layer":key[1],"ink":color if accepted else None,
+                                 "basis":values[0][1] if len(set(values))==1 else "Captures disagree"})
+        inks={(x["scene"],x["layer"]):x["ink"] for x in paint_trials if x["ink"]}
+        proposals=[]
+        for ox,oy in ((0,0),(-.125,0),(.125,0),(0,-.125),(0,.125),
+                      (-.125,-.125),(-.125,.125),(.125,-.125),(.125,.125),
+                      (-.0625,0),(.0625,0),(0,-.0625),(0,.0625)):
+            xx,yy=x+ox,y+oy
+            if max(abs(xx),abs(yy))>RADIUS:
+                continue
+            for palette in (None,inks) if inks else (None,):
+                if (not ox and not oy and not palette) or (palette and (abs(ox)>.125 or abs(oy)>.125)):
+                    continue
+                previews=[(v,v.candidate(shape,xx,yy,inks=palette)) for v in views.values()]
+                if any(im is None for v,im in previews):
+                    continue
+                try:
+                    gain=sum(Proxy(v,im).score(0,0) for v,im in previews)
+                except ValueError:
+                    continue
+                proposals.append(((gain,abs(xx)+abs(yy),shape,xx,yy),palette))
+        ranked=sorted(proposals,key=lambda x:rank(x[0]))
+        if inks and not any(p for _,p in ranked[:3]):
+            match=next((x for x in ranked if x[1]),None)
+            if match:
+                ranked=[*ranked[:2],match,*ranked[2:]]
+        for hypothesis,palette in ranked[:3]:
+            answer=verify(hypothesis,palette)
+            if answer:
+                verified.append(answer)
+    verified.sort(key=final_rank)
+    return verified,{"browser_shapes":len(seen),"browser_finalists":len(verified_cache),
+                     "solid_ink_hypotheses":paint_trials,
                      "tested_font_ids":sorted({shape[0] for shape in seen if shape[0]}),
                      "rejected_font_or_shape":fallback_or_layout,
                      "font_fallback_rejections":sum(v.font_rejections for v in views.values()),
@@ -673,11 +738,11 @@ def search(base, proof, group, browser, renderer, progress):
     return result,stats,nodes,metrics
 
 
-def apply(data, group, nodes, metrics, shape, dx, dy):
+def apply(data, group, nodes, metrics, shape, dx, dy, inks):
     updated=deepcopy(data)
     for s,p in group.members:
         _,node,owner,definition=target(updated,s,p)
-        fitted=variation(nodes[s,p],metrics[s,p],shape,dx,dy)
+        fitted=variation(nodes[s,p],metrics[s,p],shape,dx,dy,inks.get((s,p)))
         for key in ("font","typography"):
             if fitted.get(key)==nodes[s,p].get(key):
                 continue
@@ -771,15 +836,16 @@ def run_type_trial(spec,session,browser,*,renderer,**services):
         if not candidates:
             entry["reason"]="No safe typography gain in the bounded search"
             continue
-        for _,_,shape,dx,dy,hashes,regions in candidates[:2]:
+        for _,_,shape,dx,dy,hashes,regions,inks in candidates[:2]:
             if not state["remaining"]:
                 break
-            updated=apply(data,group,nodes,metrics,shape,dx,dy)
+            updated=apply(data,group,nodes,metrics,shape,dx,dy,inks)
             font,size,leading,align,tracking,word=shape
             entry.update(face=font,weight=data["fonts"][font].get("weight",400) if font else None,
                          size_delta_px=size,leading_delta_px=leading,shift_px=[dx,dy],alignment=align,
                          tracking_delta_px=tracking,word_spacing_delta_px=word,
-                         target_regions=regions)
+                         target_regions=regions,
+                         fitted_ink=[{"scene":s,"layer":p,"color":c} for (s,p),c in sorted(inks.items())])
             with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",prefix="type-fit-",suffix=".json",
                                              dir=spec.parent,delete=False) as file:
                 output=Path(file.name)
