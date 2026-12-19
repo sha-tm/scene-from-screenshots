@@ -155,7 +155,9 @@ def run_auto_trial(spec, session, browser, *, build, gate, preview, fit):
                 break
             current = output
             exact = all(view["changed_pixels"] == 0 for view in review["reference_views"].values())
-            activity.update(accepted_spec=current.name, stop="Exact reference match" if exact else "Trial budget exhausted")
+            activity["accepted_spec"] = current.name
+            activity["stop"] = ("Exact reference match" if exact else
+                                "Trial budget exhausted" if not state["remaining"] else None)
             state["automatic_fit"] = activity
             save_state(session, state)
     state["automatic_fit"] = activity

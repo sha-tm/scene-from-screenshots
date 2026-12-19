@@ -1,5 +1,6 @@
 """Find and verify small, integer translations of authored scene layers."""
 from contextlib import contextmanager
+import hashlib
 import io
 import json
 import os
@@ -203,7 +204,7 @@ def fit_layer(page, snap, path, baseline, ref, radius, before_error, before_chan
             if (key[0] < before_error and changed <= before_changed and
                     (best is None or key < best[0]) and
                     not collateral(baseline, image, hidden, hide())):
-                best = (key, image)
+                best = (key, hashlib.sha256(image.tobytes()).digest())
         return best, len(candidates)
     finally:
         move(0, 0)
@@ -240,9 +241,9 @@ def search(base, data, proof, browser, args):
                                              before_error, before_changed)
                     total_offsets += tested
                     if best:
-                        key, image = best
+                        key, capture_digest = best
                         rank = (key[0]-before_error, key[1]-before_changed, *key[2:], scene_id, path)
-                        choices.append((rank, image))
+                        choices.append((rank, capture_digest))
     # Keep one candidate per layer; ranked by absolute pixels repaired across native views.
     return sorted(choices, key=lambda x: x[0]), total_paths, total_offsets
 
@@ -268,7 +269,7 @@ def run_fit(args, browser, *, build, gate):
         choices, layers, candidates = search(base, data, proof, browser, args)
         result = {"decision": "unchanged", "verified_candidates": candidates, "searched_layers": layers}
         reason = "No safe improvement within the search radius"
-        for index, (rank, image) in enumerate(choices[:FINALISTS]):
+        for index, (rank, capture_digest) in enumerate(choices[:FINALISTS]):
             _, _, _, dx, dy, scene_id, path = rank
             target = spec_layer(data, scene_id, path)
             old_box = target["box"].copy()
@@ -281,10 +282,10 @@ def run_fit(args, browser, *, build, gate):
                     json.dump(data, file, ensure_ascii=False, indent=2)
                     file.write("\n")
                 candidate = Path(work) / f"candidate-{index}"
-                _, updated = build(tmp, candidate, browser)
-                view_id = f"{scene_id}/native"
-                first, final = proof["views"][view_id], updated["views"][view_id]
                 try:
+                    _, updated = build(tmp, candidate, browser)
+                    view_id = f"{scene_id}/native"
+                    first, final = proof["views"][view_id], updated["views"][view_id]
                     gate(updated, proof)
                     for key, old in proof["views"].items():
                         if key.split("/", 1)[0] != scene_id and pixel_delta(
@@ -292,8 +293,8 @@ def run_fit(args, browser, *, build, gate):
                             read_rgb(candidate / updated["views"][key]["render"])
                         ).getbbox() is not None:
                             raise ValueError(f"Unedited scene changed in {key}")
-                    if final["rgb_mae"] >= first["rgb_mae"] or pixel_delta(
-                            read_rgb(candidate / final["render"]), image).getbbox() is not None:
+                    rebuilt = hashlib.sha256(read_rgb(candidate / final["render"]).tobytes()).digest()
+                    if final["rgb_mae"] >= first["rgb_mae"] or rebuilt != capture_digest:
                         raise ValueError("Rebuilt candidate failed the improvement or exact capture check")
                 except ValueError as exc:
                     reason = str(exc)
