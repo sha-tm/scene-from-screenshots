@@ -96,3 +96,29 @@ is passed to retain the sample kit for inspection.
 Use sRGB reference exports for meaningful RGB comparisons. The baseline also
 locks OS and CPU architecture; use the same installed system fonts when the
 scene relies on one. Prefer bundled fonts for measurement.
+
+## Mechanical placement fitting
+
+If a constructed fixed layer is visibly shifted, let the runtime propose its
+coordinates before editing by hand:
+
+```text
+KIT fit project/scene.json project/fitted.json --scene garden --layer rewards/day-3
+```
+
+Select a directly authored node or component instance with an integer
+`[x,y,width,height]` box and a fixed scene with a native reference. A boxed
+group can fit together, preserving its internal spacing. The runtime
+temporarily hides the layer to find the pixels it actually contributes, uses
+masked template matching to propose X/Y translations, then renders at most 12
+finalists in Chromium. It refuses to move unrelated layer boxes, change
+pixels outside the original and new visible footprints, worsen any reference
+view, or replace the input spec. It writes the new spec beside the original
+only when the rebuilt native view strictly improves; check `decision` in the
+JSON result. Use `--radius` to narrow the bounded search (1–48 pixels).
+
+This is a fixed-stage, integer-pixel translation tool. It doesn't derive
+components, change widths, infer responsive breakpoints, fit type, or
+guarantee placement if the visible patch is heavily altered or occluded.
+Review the affected crop, then use the fitted spec with the normal kit
+build or review loop.

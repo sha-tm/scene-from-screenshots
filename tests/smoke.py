@@ -136,6 +136,30 @@ def loop(root, browser, font, license_file):
     run("build",spec,next_kit,"--baseline",kit/"proof.json")
     proof = json.loads((kit/"proof.json").read_text())
     assert proof["views"]["exact/native"]["pixel_perfect"]
+    truth = {"version":1,"scenes":[{"id":"fit","size":[180,120],"background":"#1c2035",
+        "nodes":[{"id":"neighbor","box":[125,20,20,25],"fill":"#89abfe"},
+                 {"id":"badge-group","box":[36,32,28,30],"children":[
+                      {"id":"body","box":[0,0,27,17],"fill":"#fff4d0"},
+                      {"id":"edge","box":[0,15,12,10],"fill":"#e5ba67"}]}]}]}
+    truth_spec = src / "fit-truth.json"
+    write(truth_spec, truth)
+    run("build", truth_spec, root/"fit-truth")
+    import shutil
+    shutil.copyfile(root/"fit-truth/proof/fit--native-render.png",src/"fit-reference.png")
+    truth["scenes"][0]["reference"] = "fit-reference.png"
+    write(truth_spec, truth)
+    shifted = copy.deepcopy(truth)
+    shifted["scenes"][0]["nodes"][1]["box"][:2] = [67,25]
+    shifted_path, fitted_path = src/"fit-shifted.json",src/"fit-output.json"
+    write(shifted_path,shifted)
+    r = json.loads(run("fit",shifted_path,fitted_path,"--scene","fit","--layer","badge-group").stdout)
+    assert r["decision"] == "improved" and r["offset"] == [-31,7], r
+    assert r["unrelated_changed_pixels"] == 0 and r["reference_views"]["fit/native"]["after"] == 0
+    assert json.loads(fitted_path.read_text()) == truth
+    out = src/"fit-no-op.json"
+    exact = json.loads(run("fit",truth_spec,out,"--scene","fit","--layer","badge-group").stdout)
+    assert exact["decision"] == "unchanged" and not out.exists()
+
     assert not proof["views"]["cargo/native"]["pixel_perfect"]
     assert proof["views"]["cargo/native"]["swaps"]["badge"] == {"variants":2,"placements":2}
     assert not proof["views"]["promo/reflow-390"]["has_reference"]

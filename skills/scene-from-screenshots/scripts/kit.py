@@ -513,6 +513,28 @@ def archive(out, dest, manifest, proof):
         staged.rename(dest)
 
 
+def build_kit(spec, out, browser, baseline=None):
+    out = out.resolve()
+    require(not out.exists(), "Output directory must not already exist")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".kit-", dir=out.parent) as tmp:
+        stage = Path(tmp) / "kit"
+        stage.mkdir()
+        manifest, refs = Kit(spec.resolve(), stage).build()
+        validate_assets(manifest, refs, stage)
+        renderer = SceneHTML(manifest, lambda path: "../" + path, lambda path: resource_uri(stage / path))
+        for scene in manifest["scenes"]:
+            (stage / f"scenes/{scene['id']}.html").write_text(renderer.page(scene), encoding="utf-8")
+        proof = capture(stage, manifest, refs, browser)
+        if baseline:
+            gating(proof, json.loads(baseline.read_text(encoding="utf-8")))
+        write_json(stage / "manifest.json", manifest)
+        write_json(stage / "proof.json", proof)
+        (stage / "index.html").write_text(demo(manifest, proof, stage), encoding="utf-8")
+        stage.rename(out)
+    return manifest, proof
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", help="Existing Chromium executable instead of pinned browser")
@@ -528,6 +550,12 @@ def main():
     p = commands.add_parser("preview", help="Export a single-file review demo from a built kit")
     p.add_argument("kit", type=Path)
     p.add_argument("output", type=Path)
+    f = commands.add_parser("fit", help="Fit an authored fixed layer's position and verify in Chromium")
+    f.add_argument("spec", type=Path)
+    f.add_argument("output", type=Path, help="New candidate spec beside the input")
+    f.add_argument("--scene", required=True)
+    f.add_argument("--layer", required=True, help="Layer ID, or nested path separated by /")
+    f.add_argument("--radius", type=int, default=40, help="Search radius in CSS pixels (maximum 48)")
     args = parser.parse_args()
     os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(Path(sys.prefix) / ".browsers"))
     browser = str(Path(args.browser).resolve()) if args.browser else None
@@ -550,25 +578,12 @@ def main():
             with args.output.open("x", encoding="utf-8") as file:
                 file.write(content)
         return
-    out = args.output.resolve()
-    require(not out.exists(), "Output directory must not already exist")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".kit-", dir=out.parent) as tmp:
-        stage = Path(tmp) / "kit"
-        stage.mkdir()
-        manifest, refs = Kit(args.spec.resolve(), stage).build()
-        validate_assets(manifest, refs, stage)
-        renderer = SceneHTML(manifest, lambda path: "../" + path, lambda path: resource_uri(stage / path))
-        for scene in manifest["scenes"]:
-            (stage / f"scenes/{scene['id']}.html").write_text(renderer.page(scene), encoding="utf-8")
-        proof = capture(stage, manifest, refs, browser)
-        if args.baseline:
-            gating(proof, json.loads(args.baseline.read_text(encoding="utf-8")))
-        write_json(stage / "manifest.json", manifest)
-        write_json(stage / "proof.json", proof)
-        (stage / "index.html").write_text(demo(manifest, proof, stage), encoding="utf-8")
-        stage.rename(out)
-    print(out / "index.html")
+    if args.command == "fit":
+        from geometry import run_fit
+        print(json.dumps(run_fit(args, browser, build=build_kit, gate=gating), indent=2))
+        return
+    build_kit(args.spec, args.output, browser, args.baseline)
+    print(args.output.resolve() / "index.html")
 
 
 if __name__ == "__main__":

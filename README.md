@@ -37,6 +37,7 @@ Using the prefix printed by the installer (represented as `KIT` below):
 ```text
 KIT doctor
 KIT build project/scene.json output/kit
+KIT fit project/scene.json project/fitted.json --scene garden --layer rewards/day-3
 KIT build project/scene.json output/review-2 --baseline output/kit/proof.json
 KIT preview output/review-2 output/review.html
 KIT archive output/review-2 output/review-2.zip
