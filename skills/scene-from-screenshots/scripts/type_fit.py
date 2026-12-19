@@ -343,13 +343,14 @@ class View:
                 return None
             if weight_regresses(region):
                 self.ink_rejections+=1
-                # A one-level raster delta can occur when Blink repaints an
+                # A small raster delta can occur when Blink repaints an
                 # edited element versus a new document. Never accept it on
                 # those pixels: leave this near-exact candidate to the strict
                 # fresh reload/ink check below.
-                x,y,w,h=region["box"]
-                low=max(hi for _,hi in delta.crop((x,y,x+w,y+h)).getextrema())<=1
-                if not low:
+                # This threshold nominates only a close exploratory
+                # candidate for a fresh repaint, not a proof tolerance.
+                # Large visible stroke mismatches stay rejected.
+                if region["after_rgb_mae"] > .01*region["before_rgb_mae"]:
                     return None
                 region["requires_fresh_ink_check"]=True
             return score-self.baseline_error,count-self.baseline_changed,hash_rgb(after),region
