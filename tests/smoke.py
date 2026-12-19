@@ -160,6 +160,40 @@ def loop(root, browser, font, license_file):
     exact = json.loads(run("fit",truth_spec,out,"--scene","fit","--layer","badge-group").stdout)
     assert exact["decision"] == "unchanged" and not out.exists()
 
+    # The moving badge is partly hidden initially. Its newly visible body is
+    # outside the old visible crop translated by the winning offset.
+    truth["scenes"][0]["nodes"].append(
+        {"id":"occluder","box":[40,30,12,30],"fill":"#7f192c"})
+    truth["scenes"][0].pop("reference")
+    write(truth_spec, truth)
+    run("build",truth_spec,root/"occluded-truth")
+    shutil.copyfile(root/"occluded-truth/proof/fit--native-render.png",src/"occluded-reference.png")
+    truth["scenes"][0]["reference"] = "occluded-reference.png"
+    write(truth_spec, truth)
+    exposed = copy.deepcopy(truth)
+    exposed["scenes"][0]["nodes"][1]["box"][:2] = [44,32]
+    exposed_path, auto_out = src/"occluded-start.json",src/"occluded-fitted.json"
+    write(exposed_path, exposed)
+    before_bytes = exposed_path.read_bytes()
+    session = root/"fitting-trial"
+    a = json.loads(run("trial",exposed_path,session).stdout)
+    assert a["attempts"][-1]["decision"] == "accepted", a
+    r = json.loads(run("fit",exposed_path,auto_out).stdout)
+    assert r["decision"] == "improved" and r["offset"] == [-8,0] and r["layer"] == "badge-group", r
+    assert r["unrelated_changed_pixels"] == 0 and r["reference_views"]["fit/native"]["after"] == 0
+    assert exposed_path.read_bytes() == before_bytes and json.loads(auto_out.read_text()) == truth
+    b = json.loads(run("trial",auto_out,session).stdout)
+    assert b["attempts"][-1]["decision"] == "accepted", b
+    c = json.loads(run("trial",auto_out,session).stdout)
+    assert c["attempts"][-1]["decision"] == "unchanged" and c["accepted"] == b["accepted"], c
+    autonomous = root/"autonomous-trial"
+    d = json.loads(run("trial",exposed_path,autonomous,"--auto-fit").stdout)
+    assert d["automatic_fit"]["stop"] == "Exact reference match", d
+    assert len(d["attempts"]) == 2 and d["attempts"][-1]["decision"] == "accepted", d
+    assert (autonomous/d["accepted"]["preview"]).is_file()
+    assert json.loads((src/d["automatic_fit"]["accepted_spec"]).read_text()) == truth
+    run("trial",exposed_path,autonomous,"--auto-fit",expect_error="Choose a new or empty session")
+
     assert not proof["views"]["cargo/native"]["pixel_perfect"]
     assert proof["views"]["cargo/native"]["swaps"]["badge"] == {"variants":2,"placements":2}
     assert not proof["views"]["promo/reflow-390"]["has_reference"]

@@ -37,11 +37,14 @@ Using the prefix printed by the installer (represented as `KIT` below):
 ```text
 KIT doctor
 KIT build project/scene.json output/kit
-KIT fit project/scene.json project/fitted.json --scene garden --layer rewards/day-3
-KIT build project/scene.json output/review-2 --baseline output/kit/proof.json
-KIT preview output/review-2 output/review.html
-KIT archive output/review-2 output/review-2.zip
+KIT trial project/scene.json output/trial --auto-fit
+KIT preview output/kit output/review.html
+KIT archive output/kit output/kit.zip
 ```
+
+Read `output/trial/trial.json` for the accepted kit and verified offline preview.
+Pass `--auto-fit` to try up to three deterministic alignment improvements after
+the baseline, with the original spec untouched.
 
 Open the output's **`index.html`** in Chromium, or serve the folder with
 `python -m http.server --directory output/kit --bind 127.0.0.1`. Its interactive

@@ -257,7 +257,7 @@ class SceneHTML:
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'self' file: data: 'unsafe-inline'; font-src data:">
 <title>{esc(scene["title"])}</title><link rel="stylesheet" href="{esc(self.url("scene.css"))}"><style>{self.font_css}</style>
 <link rel="stylesheet" href="{esc(self.url("theme.css"))}">
-<main class="scene {layout}" style="{frame};background:{color(scene["background"])}">{markup}</main></html>'''
+<main class="scene {layout}" data-scene="{ident(scene['id'])}" style="{frame};background:{color(scene["background"])}">{markup}</main></html>'''
 
     def render(self, nodes, prefix=""):
         parts = []
@@ -553,9 +553,13 @@ def main():
     f = commands.add_parser("fit", help="Fit an authored fixed layer's position and verify in Chromium")
     f.add_argument("spec", type=Path)
     f.add_argument("output", type=Path, help="New candidate spec beside the input")
-    f.add_argument("--scene", required=True)
-    f.add_argument("--layer", required=True, help="Layer ID, or nested path separated by /")
-    f.add_argument("--radius", type=int, default=40, help="Search radius in CSS pixels (maximum 48)")
+    f.add_argument("--scene", help="Limit search to one scene")
+    f.add_argument("--layer", help="Explicit layer path; omit to find a candidate automatically")
+    f.add_argument("--radius", type=int, help="Search radius in CSS pixels (default: 8 automatic, 40 explicit; maximum 48)")
+    t = commands.add_parser("trial", help="Build and evaluate one bounded, screenshot-backed candidate")
+    t.add_argument("spec", type=Path)
+    t.add_argument("session", type=Path)
+    t.add_argument("--auto-fit", action="store_true", help="Run bounded automatic geometry passes")
     args = parser.parse_args()
     os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(Path(sys.prefix) / ".browsers"))
     browser = str(Path(args.browser).resolve()) if args.browser else None
@@ -579,8 +583,26 @@ def main():
                 file.write(content)
         return
     if args.command == "fit":
+        args.radius = args.radius if args.radius is not None else (40 if args.layer else 8)
         from geometry import run_fit
         print(json.dumps(run_fit(args, browser, build=build_kit, gate=gating), indent=2))
+        return
+    if args.command == "trial":
+        from trial import run_auto_trial, run_trial
+        spec, session = args.spec.resolve(), args.session.resolve()
+        services = dict(build=build_kit, gate=gating, preview=demo)
+        if args.auto_fit:
+            from geometry import run_fit
+
+            def fit(current, output):
+                return run_fit(argparse.Namespace(spec=current, output=output, scene=None,
+                                                  layer=None, radius=8),
+                               browser, build=build_kit, gate=gating)
+
+            state = run_auto_trial(spec, session, browser, fit=fit, **services)
+        else:
+            state = run_trial(spec, session, browser, **services)
+        print(json.dumps(state, ensure_ascii=False, indent=2))
         return
     build_kit(args.spec, args.output, browser, args.baseline)
     print(args.output.resolve() / "index.html")

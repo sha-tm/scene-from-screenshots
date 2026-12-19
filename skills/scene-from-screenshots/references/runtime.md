@@ -97,28 +97,35 @@ Use sRGB reference exports for meaningful RGB comparisons. The baseline also
 locks OS and CPU architecture; use the same installed system fonts when the
 scene relies on one. Prefer bundled fonts for measurement.
 
-## Mechanical placement fitting
+## Bounded geometry and review loop
 
-If a constructed fixed layer is visibly shifted, let the runtime propose its
-coordinates before editing by hand:
+Use `KIT trial SPEC NEW_SESSION --auto-fit` for one unattended alignment run.
+It records the initial verified demo and then makes up to three mechanical
+passes. It stops at exact, no safe improvement, rejection, or the budget.
+`trial.json` identifies the retained portable kit, offline preview, and
+`automatic_fit.accepted_spec` beside the input. Fitted specs are written only
+as separate files; unrelated project files and the original stay unchanged.
+Use the steps below when iterating an authored candidate or investigating one
+specific component.
 
-```text
-KIT fit project/scene.json project/fitted.json --scene garden --layer rewards/day-3
-```
+1. Run `KIT trial SPEC SESSION` to record a reproducible baseline and open its
+   offline demo at 390px. Every scene in a trial needs a native screenshot.
+2. Run `KIT fit SPEC NEW_SPEC` to search authored fixed-position UI/art/text
+   automatically. It tries up to 12 high-error layers per eligible scene,
+   at most four scenes per invocation, and at most 12 Chromium-tested
+   translations per layer. Auto fitting skips scenery and responsive scenes.
+   Use `--scene ID` to narrow search, or add `--layer parent/child` for a known
+   fixed layer. Defaults are 8 CSS px automatic and 40 px explicit (maximum 48).
+   Moves must improve native error without regressing any reference view.
+   It verifies the hidden scene is pixel-identical before and after each
+   accepted move, protecting unrelated pixels even with overlap or clipping.
+3. On `improved`, run `KIT trial NEW_SPEC SESSION` against that same baseline.
+   On `unchanged`, keep the accepted spec. Read `SESSION/trial.json` and
+   stop on an exact match, two non-improvements, or four total trial attempts.
+   A rejected or tied candidate never displaces the accepted kit.
+4. Open the accepted review. Positional accuracy does not grade matte quality,
+   reconstruct hidden artwork, or prove that component boundaries are useful.
 
-Select a directly authored node or component instance with an integer
-`[x,y,width,height]` box and a fixed scene with a native reference. A boxed
-group can fit together, preserving its internal spacing. The runtime
-temporarily hides the layer to find the pixels it actually contributes, uses
-masked template matching to propose X/Y translations, then renders at most 12
-finalists in Chromium. It refuses to move unrelated layer boxes, change
-pixels outside the original and new visible footprints, worsen any reference
-view, or replace the input spec. It writes the new spec beside the original
-only when the rebuilt native view strictly improves; check `decision` in the
-JSON result. Use `--radius` to narrow the bounded search (1–48 pixels).
-
-This is a fixed-stage, integer-pixel translation tool. It doesn't derive
-components, change widths, infer responsive breakpoints, fit type, or
-guarantee placement if the visible patch is heavily altered or occluded.
-Review the affected crop, then use the fitted spec with the normal kit
-build or review loop.
+The input spec is never edited. Choose a new output file beside it so asset
+paths stay relative. Translation fitting does not change size, restyle text,
+or modify responsive layout.
