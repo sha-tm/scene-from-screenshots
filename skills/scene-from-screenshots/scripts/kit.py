@@ -257,7 +257,7 @@ class SceneHTML:
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'self' file: data: 'unsafe-inline'; font-src data:">
 <title>{esc(scene["title"])}</title><link rel="stylesheet" href="{esc(self.url("scene.css"))}"><style>{self.font_css}</style>
 <link rel="stylesheet" href="{esc(self.url("theme.css"))}">
-<main class="scene {layout}" style="{frame};background:{color(scene["background"])}">{markup}</main></html>'''
+<main class="scene {layout}" data-scene="{ident(scene['id'])}" style="{frame};background:{color(scene["background"])}">{markup}</main></html>'''
 
     def render(self, nodes, prefix=""):
         parts = []
@@ -513,6 +513,28 @@ def archive(out, dest, manifest, proof):
         staged.rename(dest)
 
 
+def build_kit(spec, out, browser, baseline=None):
+    out = out.resolve()
+    require(not out.exists(), "Output directory must not already exist")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".kit-", dir=out.parent) as tmp:
+        stage = Path(tmp) / "kit"
+        stage.mkdir()
+        manifest, refs = Kit(spec.resolve(), stage).build()
+        validate_assets(manifest, refs, stage)
+        renderer = SceneHTML(manifest, lambda path: "../" + path, lambda path: resource_uri(stage / path))
+        for scene in manifest["scenes"]:
+            (stage / f"scenes/{scene['id']}.html").write_text(renderer.page(scene), encoding="utf-8")
+        proof = capture(stage, manifest, refs, browser)
+        if baseline:
+            gating(proof, json.loads(baseline.read_text(encoding="utf-8")))
+        write_json(stage / "manifest.json", manifest)
+        write_json(stage / "proof.json", proof)
+        (stage / "index.html").write_text(demo(manifest, proof, stage), encoding="utf-8")
+        stage.rename(out)
+    return manifest, proof
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", help="Existing Chromium executable instead of pinned browser")
@@ -528,6 +550,9 @@ def main():
     p = commands.add_parser("preview", help="Export a single-file review demo from a built kit")
     p.add_argument("kit", type=Path)
     p.add_argument("output", type=Path)
+    t = commands.add_parser("trial", help="Build and evaluate one bounded, screenshot-backed candidate")
+    t.add_argument("spec", type=Path)
+    t.add_argument("session", type=Path, help="Reuse this directory across at most four candidates")
     args = parser.parse_args()
     os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(Path(sys.prefix) / ".browsers"))
     browser = str(Path(args.browser).resolve()) if args.browser else None
@@ -550,25 +575,15 @@ def main():
             with args.output.open("x", encoding="utf-8") as file:
                 file.write(content)
         return
-    out = args.output.resolve()
-    require(not out.exists(), "Output directory must not already exist")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".kit-", dir=out.parent) as tmp:
-        stage = Path(tmp) / "kit"
-        stage.mkdir()
-        manifest, refs = Kit(args.spec.resolve(), stage).build()
-        validate_assets(manifest, refs, stage)
-        renderer = SceneHTML(manifest, lambda path: "../" + path, lambda path: resource_uri(stage / path))
-        for scene in manifest["scenes"]:
-            (stage / f"scenes/{scene['id']}.html").write_text(renderer.page(scene), encoding="utf-8")
-        proof = capture(stage, manifest, refs, browser)
-        if args.baseline:
-            gating(proof, json.loads(args.baseline.read_text(encoding="utf-8")))
-        write_json(stage / "manifest.json", manifest)
-        write_json(stage / "proof.json", proof)
-        (stage / "index.html").write_text(demo(manifest, proof, stage), encoding="utf-8")
-        stage.rename(out)
-    print(out / "index.html")
+    if args.command == "trial":
+        from trial import run_trial
+        state = run_trial(args.spec.resolve(), args.session.resolve(), browser,
+                          build=build_kit, gate=gating, preview=demo)
+        print(json.dumps({**state["attempts"][-1], "accepted": state["accepted"],
+                          "remaining": state["remaining"]}, indent=2, ensure_ascii=False))
+        return
+    build_kit(args.spec, args.output, browser, args.baseline)
+    print(args.output.resolve() / "index.html")
 
 
 if __name__ == "__main__":

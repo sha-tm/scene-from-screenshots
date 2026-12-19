@@ -96,3 +96,30 @@ is passed to retain the sample kit for inspection.
 Use sRGB reference exports for meaningful RGB comparisons. The baseline also
 locks OS and CPU architecture; use the same installed system fonts when the
 scene relies on one. Prefer bundled fonts for measurement.
+
+## Unattended authoring loop
+
+Most users should receive the kit, not a series of steering questions. Once the
+spec is authored, run `KIT trial project/scene.json output/trial`. Reuse that
+same session for subsequent edits; use a different session for different
+references. Every attempt runs the normal Chromium build. The trial reports
+ranked native-coordinate hotspot boxes per reference, and records the last
+accepted kit and offline preview in `trial.json`. Read the boxes against the
+images rather than treating pixel error as evidence of good layers.
+
+- The first valid screenshot-backed build establishes the baseline. A candidate
+  must preserve all reference views, their pixels, and capture settings. It
+  must improve exact changed-pixel count or RGB MAE, without making either
+  worse on any reference. Ties and failed builds keep the last accepted kit.
+- A candidate cannot become the retained version until its portable demo opens
+  in offline Chromium, switches through every scene, exposes the layer list,
+  fits the 390px review shell, and downloads its manifest. This is a delivery
+  smoke check, not a claim about a screenshot's missing mobile reference.
+- Maximum four attempts. Use hotspot and layer reviews to choose each edit.
+  The runtime doesn't invent visual changes or synthesize missing art. Inspect
+  uncertain mattes, layering, or typography before delivery and disclose any
+  unresolved defects instead of queuing an unbounded tuning loop.
+- `KIT trial` prints a JSON decision even for a rejected candidate; check
+  `decision`, not just exit status. Use the paths in `accepted` for handoff,
+  never the last attempt by default. Reference-free layout drafts can still
+  use `build` directly.

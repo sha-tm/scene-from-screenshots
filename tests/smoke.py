@@ -137,6 +137,29 @@ def loop(root, browser, font, license_file):
     proof = json.loads((kit/"proof.json").read_text())
     assert proof["views"]["exact/native"]["pixel_perfect"]
     assert not proof["views"]["cargo/native"]["pixel_perfect"]
+    trial = root / "trial"
+    trial_spec = src / "trial.json"
+    trial_input = copy.deepcopy(data)
+    trial_input["scenes"][1]["reference"] = "promo-reference.png"
+    Image.new("RGB", (580, 306), "#1c2035").save(src / "promo-reference.png")
+    write(trial_spec, trial_input)
+    first = json.loads(run("trial", trial_spec, trial).stdout)
+    assert first["decision"] == "accepted" and first["remaining"] == 3
+    assert (trial / first["accepted"]["preview"]).is_file()
+    assert len(first["reference_views"]["cargo/native"]["hotspots_by_mae"]) == 6
+    tied = json.loads(run("trial", trial_spec, trial).stdout)
+    assert tied["decision"] == "unchanged" and tied["accepted"] == first["accepted"]
+    rejected = copy.deepcopy(trial_input)
+    rejected["scenes"][2]["nodes"][1]["fill"] = "#224478"
+    trial_bad = src / "trial-bad.json"
+    write(trial_bad, rejected)
+    outcome = json.loads(run("trial", trial_bad, trial).stdout)
+    assert outcome["decision"] == "rejected" and outcome["accepted"] == first["accepted"]
+    assert "Regression" in outcome["reason"]
+    fourth = json.loads(run("trial", trial_bad, trial).stdout)
+    assert fourth["remaining"] == 0
+    run("trial", trial_spec, trial, expect_error="Trial budget exhausted")
+
     assert proof["views"]["cargo/native"]["swaps"]["badge"] == {"variants":2,"placements":2}
     assert not proof["views"]["promo/reflow-390"]["has_reference"]
     if font:

@@ -36,11 +36,14 @@ Using the prefix printed by the installer (represented as `KIT` below):
 
 ```text
 KIT doctor
+KIT trial project/scene.json output/trial
 KIT build project/scene.json output/kit
 KIT build project/scene.json output/review-2 --baseline output/kit/proof.json
 KIT preview output/review-2 output/review.html
 KIT archive output/review-2 output/review-2.zip
 ```
+
+Repeat the trial command after editing the spec. It keeps the best checked kit and offline preview, reports the worst image regions, and stops after four attempts.
 
 Open the output's **`index.html`** in Chromium, or serve the folder with
 `python -m http.server --directory output/kit --bind 127.0.0.1`. Its interactive
