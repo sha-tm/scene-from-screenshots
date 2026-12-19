@@ -149,6 +149,41 @@ JS_STATE = r"""([paths,facts]) => {
 }"""
 
 
+def same_layout(before, after, allow_wrap, template=False):
+    if after["geometry"]!=before["geometry"]:
+        return False
+    for was,now in zip(before["text"],after["text"]):
+        if was[0]!=now[0] or not now[3] or (not allow_wrap and (now[3],now[7])!=(was[3],was[7])):
+            return False
+        # A shape may overhang before its baseline offset is fitted.
+        if now[4]>max(2,was[4]+.01)+(RADIUS if template else 0):
+            return False
+    return True
+
+
+def checked_region(reference, original, fitted, hidden, hidden_after):
+    require(not collateral(original,fitted,hidden,hidden_after),
+            "Typography changed paint outside the live glyphs")
+    box=ImageChops.lighter(magnitude(pixel_delta(original,hidden)),
+                           magnitude(pixel_delta(fitted,hidden_after))).getbbox()
+    if not box:
+        return None
+    l,t,r,b=box
+    area=(r-l)*(b-t)
+    before=pixel_delta(original,reference).crop(box)
+    after=pixel_delta(fitted,reference).crop(box)
+    return {"box":[l,t,r-l,b-t],"before_rgb_mae":round(error(before)/(area*3),8),
+            "after_rgb_mae":round(error(after)/(area*3),8),
+            "before_changed_pixels":area-magnitude(before).histogram()[0],
+            "after_changed_pixels":area-magnitude(after).histogram()[0],
+            "ink_weight":ink_coverage(reference,original,fitted,hidden,box)}
+
+
+def weight_regresses(region):
+    ink=(region or {}).get("ink_weight",{})
+    return ink.get("status")=="verified" and ink["after_error_ratio"]>ink["before_error_ratio"]
+
+
 def variation(node, base, shape, dx=0, dy=0):
     font, size, leading, align, tracking, word = shape
     result=dict(node)
@@ -261,16 +296,7 @@ class View:
 
     def valid(self, *, template=False):
         state=self.page.evaluate(JS_STATE,[self.paths,False])
-        if state["geometry"]!=self.base["geometry"]:
-            return False
-        for was,now in zip(self.base["text"],state["text"]):
-            if was[0]!=now[0] or not now[3] or (not self.wrap and (now[3],now[7])!=(was[3],was[7])):
-                return False
-            # A shape may overhang before its baseline offset is fitted.
-            # Only fully verified candidates must meet the tight final box.
-            if now[4]>max(2,was[4]+.01)+(RADIUS if template else 0):
-                return False
-        return True
+        return same_layout(self.base,state,self.wrap,template)
 
     def candidate(self,shape,dx=0,dy=0,*,verify=False):
         markup=[]
@@ -311,26 +337,21 @@ class View:
                 return None
             self.hide()
             hidden=self.snap()
-            if collateral(self.original,after,self.under,hidden):
+            try:
+                region=checked_region(self.reference,self.original,after,self.under,hidden)
+            except ValueError:
                 return None
-            box=ImageChops.lighter(magnitude(pixel_delta(self.original,self.under)),
-                                   magnitude(pixel_delta(after,hidden))).getbbox()
-            if box:
-                l,t,r,b=box
-                pixels=(r-l)*(b-t)*3
-                region={"box":[l,t,r-l,b-t],
-                        "before_rgb_mae":round(error(pixel_delta(self.original,self.reference).crop(box))/pixels,8),
-                        "after_rgb_mae":round(error(delta.crop(box))/pixels,8),
-                        "before_changed_pixels":(r-l)*(b-t)-magnitude(
-                            pixel_delta(self.original,self.reference).crop(box)).histogram()[0],
-                        "after_changed_pixels":(r-l)*(b-t)-magnitude(delta.crop(box)).histogram()[0]}
-                ink=ink_coverage(self.reference,self.original,after,self.under,box)
-                region["ink_weight"]=ink
-                if ink["status"]=="verified" and ink["after_error_ratio"] > ink["before_error_ratio"]:
-                    self.ink_rejections+=1
+            if weight_regresses(region):
+                self.ink_rejections+=1
+                # A one-level raster delta can occur when Blink repaints an
+                # edited element versus a new document. Never accept it on
+                # those pixels: leave this near-exact candidate to the strict
+                # fresh reload/ink check below.
+                x,y,w,h=region["box"]
+                low=max(hi for _,hi in delta.crop((x,y,x+w,y+h)).getextrema())<=1
+                if not low:
                     return None
-            else:
-                region=None
+                region["requires_fresh_ink_check"]=True
             return score-self.baseline_error,count-self.baseline_changed,hash_rgb(after),region
         finally:
             self.reset()
@@ -676,7 +697,7 @@ def apply(data, group, nodes, metrics, shape, dx, dy):
     return updated
 
 
-def verify_rebuild(previous, old_kit, candidate, new_kit, group, accepted):
+def verify_rebuild(previous, old_kit, candidate, new_kit, group, accepted, regions, browser, renderer):
     def structure(kit):
         m=read_json(kit/"manifest.json")
         m.pop("components",None)
@@ -686,11 +707,34 @@ def verify_rebuild(previous, old_kit, candidate, new_kit, group, accepted):
                     n.pop(field,None)
         return m
     require(structure(old_kit)==structure(new_kit),"Typography changed undeclared layers, words or resources")
+    recheck=[]
     for key,v in previous["views"].items():
         expected=accepted.get(key) or hash_rgb(read_rgb(old_kit/v["render"]))
         actual=hash_rgb(read_rgb(new_kit/candidate["views"][key]["render"]))
-        require(actual==expected,f"Typography rebuild differs from verified pixels: {key}")
-
+        if actual!=expected:
+            require(key in accepted,f"Typography changed an unapproved capture: {key}")
+            recheck.append(key)
+        elif (regions.get(key) or {}).get("requires_fresh_ink_check"):
+            recheck.append(key)
+    if not recheck:
+        return
+    original,new=read_json(old_kit/"manifest.json"),read_json(new_kit/"manifest.json")
+    old_nodes,new_nodes=expanded(original),expanded(new)
+    with sync_playwright() as pw,pw.chromium.launch(executable_path=browser) as chromium,ExitStack() as stack:
+        for key in recheck:
+            scene=key.split("/",1)[0]
+            paths=[p for s,p in group.members if s==scene]
+            a=View(stack,chromium,old_kit,previous["views"][key],key,paths,old_nodes,
+                   renderer(original,old_kit),group.allow_wrap)
+            b=View(stack,chromium,new_kit,candidate["views"][key],key,paths,new_nodes,
+                   renderer(new,new_kit),group.allow_wrap)
+            require(same_layout(a.base,b.base,group.allow_wrap),
+                    f"Typography rebuild changed geometry or line breaks in {key}")
+            result=checked_region(a.reference,a.original,b.original,a.under,b.under)
+            require(not weight_regresses(result),f"Rebuilt stroke weight regressed in {key}")
+            if result is not None:
+                result["verified_on_fresh_render"]=True
+            regions[key]=result
 
 def run_type_trial(spec,session,browser,*,renderer,**services):
     require(not session.exists() or not any(session.iterdir()),"Choose a new or empty typography session")
@@ -743,7 +787,7 @@ def run_type_trial(spec,session,browser,*,renderer,**services):
             keep=False
             try:
                 state=run_trial(output,session,browser,**services,verify=lambda k,p:
-                                verify_rebuild(previous,base,p,k,group,hashes))
+                                verify_rebuild(previous,base,p,k,group,hashes,regions,browser,renderer))
                 review=state["attempts"][-1]
                 entry["decision"]=review["decision"]
                 keep=entry["decision"]=="accepted"
