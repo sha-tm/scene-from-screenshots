@@ -6,10 +6,39 @@ import shutil
 import shlex
 import subprocess
 import sys
+import tempfile
 import venv
 
 HERE = Path(__file__).resolve().parent
 SKILL = HERE.parent
+LAUNCHER_TAG = "Managed by the scene-from-screenshots installer"
+
+
+def browser_cache(env):
+    value = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if value == "0":
+        return value  # Playwright's own hermetic cache mode.
+    return str(Path(value).expanduser().resolve() if value else env / ".browsers")
+
+
+def write_launcher(python, script, browser_args, cache):
+    destination = python.with_name("scene-kit")
+    if destination.exists() or destination.is_symlink():
+        if destination.is_symlink() or not destination.is_file() or LAUNCHER_TAG not in destination.read_text(encoding="utf-8"):
+            raise OSError(f"Refusing to overwrite an existing launcher: {destination}")
+    text = f"#!/bin/sh\n# {LAUNCHER_TAG}\n"
+    if not browser_args:
+        text += "export PLAYWRIGHT_BROWSERS_PATH=" + shlex.quote(cache) + "\n"
+    text += "exec " + shlex.join([str(python), str(script), *browser_args]) + ' "$@"\n'
+    fd, temporary = tempfile.mkstemp(prefix=".scene-kit-", dir=destination.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as file:
+            file.write(text)
+        os.chmod(temporary, 0o755)
+        os.replace(temporary, destination)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    return destination
 
 
 def main():
@@ -37,20 +66,33 @@ def main():
     subprocess.run([python, "-m", "pip", "--disable-pip-version-check", "install",
                     "--only-binary=:all:", "-r", HERE / "requirements.txt"], check=True)
     browser_env = {**os.environ}
-    browser_env.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(env / ".browsers"))
+    cache = browser_cache(env)
+    browser_env["PLAYWRIGHT_BROWSERS_PATH"] = cache
     if not args.browser:
         subprocess.run([python, "-m", "playwright", "install", "chromium", "--only-shell"],
                        check=True, env=browser_env)
     scripts = HERE
     browser_args = ["--browser", str(args.browser.resolve())] if args.browser else []
-    subprocess.run([python, HERE / "kit.py", *browser_args, "doctor"], check=True, env=browser_env)
     if target and target != SKILL:
         shutil.copytree(SKILL, target, ignore=shutil.ignore_patterns(
             ".venv", ".browsers", "__pycache__", env.name if env.is_relative_to(SKILL) else ".git"))
         scripts = target / "scripts"
-    command = [str(python), str(scripts / "kit.py"), *browser_args]
-    quote = subprocess.list2cmdline if os.name == "nt" else shlex.join
-    print("Scene kit command:", quote(command))
+    if os.name == "nt":
+        # Quote the same cache and executable passed to the verified process.
+        def ps_quote(value):
+            return "'" + value.replace("'", "''") + "'"
+
+        argv = [str(python), str(scripts / "kit.py"), *browser_args]
+        command = "& " + " ".join(map(ps_quote, argv))
+        if not browser_args:
+            command = "$env:PLAYWRIGHT_BROWSERS_PATH = " + ps_quote(cache) + "; " + command
+        subprocess.run([*argv, "doctor"], check=True, env=browser_env)
+    else:
+        launcher = write_launcher(python, scripts / "kit.py", browser_args, cache)
+        command = shlex.quote(str(launcher))
+        subprocess.run([launcher, "doctor"], check=True)
+    print("Scene kit command:", command)
+    print("First check:", command + " doctor")
 
 
 if __name__ == "__main__":
@@ -59,3 +101,5 @@ if __name__ == "__main__":
     except subprocess.CalledProcessError:
         sys.exit("Install failed. Check network access and Chromium dependencies in README; "
                  "if the browser CDN is blocked, rerun with --browser.")
+    except OSError as exc:
+        sys.exit(f"Install failed: {exc}")

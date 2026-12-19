@@ -70,7 +70,7 @@ def verify_preview(path, scenes, executable):
             raise ValueError("Offline demo did not load cleanly or deliver its manifest")
 
 
-def run_trial(spec, session, browser, *, build, gate, preview, verify=None):
+def run_trial(spec, session, browser, *, build, gate, preview, verify=None, after_preview=None, allow_equal=False):
     session.mkdir(parents=True, exist_ok=True)
     state_path = session / "trial.json"
     state = read_json(state_path) if state_path.exists() else {"attempts": [], "accepted": None}
@@ -91,7 +91,7 @@ def run_trial(spec, session, browser, *, build, gate, preview, verify=None):
             if old != set(review["reference_views"]):
                 raise ValueError("Reference views changed during the trial")
             gate(proof, previous)
-            if not any(proof["views"][key][metric] < previous["views"][key][metric]
+            if not allow_equal and not any(proof["views"][key][metric] < previous["views"][key][metric]
                        for key in old for metric in ("rgb_mae", "changed_pixels")):
                 review["decision"] = "unchanged"
                 raise ValueError("No accuracy gain; keeping the accepted kit")
@@ -100,6 +100,8 @@ def run_trial(spec, session, browser, *, build, gate, preview, verify=None):
         artifact = attempt / "review.html"
         artifact.write_text(preview(manifest, proof, kit, standalone=True), encoding="utf-8")
         verify_preview(artifact, manifest["scenes"], browser)
+        if after_preview:
+            after_preview(kit, proof)
         review.update(decision="accepted", preview=str(artifact.relative_to(session)))
         state["accepted"] = {"kit": review["kit"], "preview": review["preview"]}
     except Exception as error:

@@ -12,16 +12,15 @@ import tempfile
 from unicodedata import category
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as BrowserError, sync_playwright
 
-from geometry import magnitude, pixel_delta, read_rgb, scene_capture
+from geometry import error, magnitude, pixel_delta, read_rgb, scene_capture
 from trial import read_json, run_trial, save_state
 
 MAX_GRAPHIC = 48
 MIN_GRAPHIC = 6
 MAX_LABELS = 36
 MAX_SCENES = 4
-MAX_TRIALS = 3
 ID = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 
 
@@ -131,9 +130,11 @@ def touching(a,b,padding=0):
 def components(matrix):
     left = set(matrix)
     groups = []
-    while left:
-        current = [min(left)]
-        left.remove(current[0])
+    for seed in sorted(left):
+        if seed not in left:
+            continue
+        current = [seed]
+        left.remove(seed)
         for x,y in current:
             for dx,dy in ((-1,-1),(-1,0),(-1,1),(0,-1),(0,1),(1,-1),(1,0),(1,1)):
                 p=x+dx,y+dy
@@ -247,6 +248,7 @@ class Proposal:
     shift: int
     asset: str | None
     alt: str
+    residual: tuple | None = None
 
 
 def probe_for(hint,edge,all_rect,icon,keep,owner,size):
@@ -295,7 +297,9 @@ def label_shift(reference, before, under, retained, graphic_box, edge):
 
 
 def locate(data,kit,proof,browser,hints):
-    found, ignored = [], []
+    from residual_art import intent_windows,scan
+    windows=intent_windows(data,require,path_ok)
+    found, ignored, residual_report = [], [], []
     scenes=[s for s in data["scenes"] if s.get("reference") and s.get("layout","fixed")=="fixed"]
     require(len(scenes)<=MAX_SCENES,f"Graphic fit supports at most {MAX_SCENES} fixed scenes")
     with sync_playwright() as pw,pw.chromium.launch(executable_path=browser) as chromium:
@@ -367,17 +371,31 @@ def locate(data,kit,proof,browser,hints):
                                                   glyph,ink,shift,hint.get("asset"),hint.get("alt","") if not keep else ""))
                         elif hit or hint:
                             ignored.append({"scene":scene_id,"layer":path,"side":edge,"reason":reason})
-    return found,ignored
+                candidates,trace=scan(reference,before,page,windows.get(scene_id,()),
+                                      components=components,box_of=box_of,bounds=bounds,
+                                      touching=touching,matte=matte,minimum=MIN_GRAPHIC,maximum=MAX_GRAPHIC)
+                residual_report.extend({"scene":scene_id,**r} for r in trace)
+                for box,image,gain,digest,region,intent,old,new,probe in candidates:
+                    found.append(Proposal(scene_id,region,"decoration","residual",box,image,gain,
+                                          "",None,0,None,None,0,"residual-art-"+digest,"",
+                                          (region,intent,old,new,probe)))
+    return found,ignored,residual_report
 
 
-def persist(data, proposals, source_dir):
+def persist(data, proposals, source_dir, *, shared_matte=False):
     result=deepcopy(data)
     assets=result.setdefault("assets",{})
     paths=[]
     records=[]
     try:
         for p in proposals:
-            scene, raw, owner, definition=target(result,p.scene,p.path)
+            if p.residual:
+                scene=next(s for s in result["scenes"] if s["id"]==p.scene)
+                role=p.role
+            else:
+                scene, raw, owner, definition=target(result,p.scene,p.path)
+                root=next(n for n in scene["nodes"] if n["id"]==p.path.split("/")[0])
+                role="ui" if "ui" in (p.role,root.get("role")) else p.role
             if p.retained is not None:
                 visual={"side":p.side,"width":p.width,"shift":p.shift} if p.retained else None
                 if owner is None:
@@ -392,11 +410,15 @@ def persist(data, proposals, source_dir):
                     raw["visual_space"]="$"+slot
                     owner.setdefault("slots",{}).update({label:p.retained,slot:visual})
             digest=hashlib.sha256(str(p.image.size).encode()+p.image.tobytes()).hexdigest()[:12]
-            slot_key=hashlib.sha256((p.path+"/"+p.side).encode()).hexdigest()[:12]
+            anchor=p.path+"/"+p.side
+            if p.residual:
+                anchor+="/"+"/".join(map(str,p.box))
+            slot_key=hashlib.sha256(anchor.encode()).hexdigest()[:12]
             name=p.asset or "recovered-graphic-"+slot_key
             require(name not in assets or assets[name].get("notes")=="Isolated screenshot graphic; edge alpha inferred.",
                     "Graphic asset ID conflicts with existing resource")
-            group=assets.setdefault(name,{"role":"icon","notes":"Isolated screenshot graphic; edge alpha inferred.",
+            group=assets.setdefault(name,{"role":"art" if p.residual else "icon",
+                                          "notes":"Isolated screenshot graphic; edge alpha inferred.",
                                           "variants":{}})
             variant="matte-"+digest
             if variant not in group["variants"]:
@@ -407,13 +429,19 @@ def persist(data, proposals, source_dir):
             x,y,r,b=p.box
             node_id="graphic-"+slot_key
             require(not any(n["id"]==node_id for n in scene["nodes"]),"Graphic layer already exists")
-            root=next(n for n in scene["nodes"] if n["id"]==p.path.split("/")[0])
             scene["nodes"].append({"id":node_id,"kind":"art","asset":name,"variant":variant,
-                                  "role":"ui" if "ui" in (p.role,root.get("role")) else p.role,
-                                  "class":"graphic-overlay","alt":p.alt,"box":[x,y,r-x,b-y]})
-            records.append({"scene":p.scene,"layer":p.path,"side":p.side,"box":[x,y,r-x,b-y],
-                            "asset":name,"variant":variant,"live_text_preserved":p.retained is None or bool(p.retained),
-                            "label_shift_px":p.shift})
+                                  "role":role,"class":"graphic-overlay","alt":p.alt,"box":[x,y,r-x,b-y]})
+            receipt={"scene":p.scene,"layer":p.path,"created_layer":node_id,"side":p.side,"box":[x,y,r-x,b-y],
+                     "asset":name,"variant":variant,"live_text_preserved":p.retained is None or bool(p.retained),
+                     "label_shift_px":p.shift}
+            if p.residual:
+                window,intent,old,new,_=p.residual
+                receipt.update(region=window,intent=intent,alpha="inferred")
+                if shared_matte:
+                    receipt["shared_model"]="two-background calibrated matte"
+                else:
+                    receipt["crop_proxy_rgb_sum"]=[old,new]
+            records.append(receipt)
     except Exception:
         for path in paths:
             path.unlink(missing_ok=True)
@@ -450,6 +478,39 @@ def pixel_gate(before,old_kit,after,new_kit,proposals):
                 f"Graphic changed retained text or unrelated pixels in {key}")
 
 
+def residual_proof(session,baseline,previous,accepted,latest,group,records):
+    """Review transfer mattes as inferences, not ground-truth hidden paint."""
+    for p,receipt in zip(group,records):
+        if not p.residual:
+            continue
+        key=p.scene+"/native"
+        before=read_rgb(baseline/previous["views"][key]["render"]).crop(p.box)
+        after=read_rgb(accepted/latest["views"][key]["render"]).crop(p.box)
+        target=read_rgb(accepted/latest["views"][key]["reference"]).crop(p.box)
+        delta=pixel_delta(target,after)
+        panels=[target,before,after,delta.point(lambda x:min(255,4*x))]
+        for color in ("black","white"):
+            panels.append(Image.alpha_composite(Image.new("RGBA",p.image.size,color),p.image).convert("RGB"))
+        names=("Reference","Before","After","Diff x4","Black","White")
+        w,h=p.image.size
+        width=max(98,2*w+8)
+        height=2*h+25
+        sheet=Image.new("RGB",(width*3,height*2),"#28303a")
+        draw=ImageDraw.Draw(sheet)
+        for i,(name,im) in enumerate(zip(names,panels)):
+            x,y=i%3*width,i//3*height
+            draw.text((x+4,y+3),name,fill="white")
+            sheet.paste(im.resize((2*w,2*h),Image.Resampling.NEAREST),(x+4,y+20))
+        output=session/"graphics-proof"/(p.scene+"-"+receipt["created_layer"]+".png")
+        output.parent.mkdir(exist_ok=True)
+        sheet.save(output)
+        raw_before=pixel_delta(target,before)
+        receipt["native_crop"]={"before_rgb_mae":round(error(raw_before)/(3*w*h),8),
+                                "after_rgb_mae":round(error(delta)/(3*w*h),8),
+                                "before_changed_pixels":w*h-magnitude(raw_before).histogram()[0],
+                                "after_changed_pixels":w*h-magnitude(delta).histogram()[0]}
+        receipt["transparent_review"]=str(output.relative_to(session))
+
 def run_graphic_trial(spec,session,browser,**services):
     require(not session.exists() or not any(session.iterdir()),"Choose a new or empty session directory")
     data=read_json(spec)
@@ -463,16 +524,41 @@ def run_graphic_trial(spec,session,browser,**services):
         return state
     base=session/state["accepted"]["kit"]
     proof=read_json(base/"proof.json")
-    proposals,ignored=locate(data,base,proof,browser,hints)
+    proposals,ignored,residual_report=locate(data,base,proof,browser,hints)
     result["unresolved"]=ignored[:MAX_LABELS]
     result["proposals"]=len(proposals)
+    result["residual_discovery"]=residual_report
     groups=defaultdict(list)
     for p in proposals:
-        groups[p.path,p.side].append(p)
-    ordered=sorted(groups.values(),key=lambda g:(-sum(x.glyph is not None for x in g),-sum(x.strength for x in g),g[0].path))
-    for group in ordered[:MAX_TRIALS]:
+        key=("residual",p.asset) if p.residual else (p.path,p.side)
+        groups[key].append(p)
+    ordered=sorted(groups.values(),key=lambda g:(g[0].residual is not None,
+        -sum(x.glyph is not None for x in g),-sum(x.strength for x in g),g[0].path,g[0].box))
+    from shared_residual import propose,visible_score
+    diagnostics={"decision":"abstain","reason":"No eligible independently verified pair"}
+    result["sharing"]=diagnostics
+    shared=None
+    try:
+        shared=propose(base,proof,browser,proposals,diagnostics)
+    except (BrowserError,OSError,ValueError):
+        diagnostics["reason"]="Native shared comparison unavailable"
+    originals=()
+    linked=[]
+    if shared:
+        linked,originals,qualification=shared
+        start=next(i for i,group in enumerate(ordered) if group[0].residual)
+        ordered.insert(start,list(originals))
+        diagnostics.update(qualification)
+        diagnostics["reason"]="Pair has not yet been independently verified"
+    accepted_pair=None
+    standalone_entry=None
+    for group in ordered:
         if not state["remaining"]:
             break
+        if accepted_pair and any(any(p is old for old in originals) for p in group) and group is not linked:
+            continue
+        pairing=group is linked
+        pair_standalone=len(group)==2 and len(originals)==2 and all(p is old for p,old in zip(group,originals))
         base=session/state["accepted"]["kit"]
         proof=read_json(base/"proof.json")
         entry={"label":group[0].path,"decision":"unchanged"}
@@ -480,13 +566,41 @@ def run_graphic_trial(spec,session,browser,**services):
         files=[]
         keep=False
         try:
-            updated,files,records=persist(data,group,spec.parent)
+            draft=data
+            if pairing:
+                draft=deepcopy(data)
+                for record in accepted_pair:
+                    scene=next(scene for scene in draft["scenes"] if scene["id"]==record["scene"])
+                    scene["nodes"]=[node for node in scene["nodes"] if node["id"]!=record["created_layer"]]
+                    draft["assets"].pop(record["asset"])
+            updated,files,records=persist(draft,group,spec.parent,shared_matte=pairing)
             with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",prefix="graphic-fit-",suffix=".json",
                                              dir=spec.parent,delete=False) as f:
                 files.append(Path(f.name))
                 json.dump(updated,f,ensure_ascii=False,indent=2)
                 f.write("\n")
-            state=run_trial(files[-1],session,browser,**services,verify=lambda k,p: pixel_gate(proof,base,p,k,group))
+            def verify(kit,fitted):
+                pixel_gate(proof,base,fitted,kit,[*group,*originals] if pairing else group)
+                if pairing:
+                    for candidate,original in zip(group,originals):
+                        key=original.scene+"/native"
+                        patch=tuple((min if i<2 else max)(u,v) for i,(u,v) in enumerate(
+                            zip(candidate.box,original.box)))
+                        target=read_rgb(kit/fitted["views"][key]["reference"]).crop(patch)
+                        score=visible_score(target,read_rgb(kit/fitted["views"][key]["render"]).crop(patch))
+                        solo=visible_score(target,read_rgb(base/proof["views"][key]["render"]).crop(patch))
+                        diagnostics.setdefault("placements",[]).append({
+                            "scene":original.scene,"standalone_rgb_sum_and_pixels":solo,
+                            "shared_rgb_sum_and_pixels":score})
+                        require(all(new<=old for new,old in zip(score,solo)),
+                                "Shared matte regressed a standalone Chromium placement")
+            def evidence(kit,fitted):
+                residual_proof(kit.parent,base,proof,kit,fitted,group,records)
+                for record in records:
+                    if "transparent_review" in record:
+                        record["transparent_review"]=str(kit.parent.relative_to(session)/record["transparent_review"])
+            state=run_trial(files[-1],session,browser,**services,verify=verify,after_preview=evidence,
+                            allow_equal=pairing)
             review=state["attempts"][-1]
             entry.update(decision=review["decision"],graphics=records)
             keep=review["decision"]=="accepted"
@@ -494,10 +608,26 @@ def run_graphic_trial(spec,session,browser,**services):
                 data=updated
                 result.update(accepted_spec=files[-1].name,decision="improved")
                 entry["unrelated_changed_pixels"]=0
+                if pair_standalone:
+                    accepted_pair=records
+                    standalone_entry=entry
+                    if state["remaining"]:
+                        ordered.insert(ordered.index(group)+1,linked)
+                        diagnostics.update(decision="proposed",reason="Native comparison pending")
+                    else:
+                        diagnostics.update(reason="Trial budget reserved for standalone art")
+                if pairing:
+                    standalone_entry["decision"]="superseded"
+                    diagnostics.pop("reason",None)
+                    diagnostics["decision"]="accepted"
             else:
                 entry["reason"]=review["reason"]
+                if pairing:
+                    result["sharing"].update(decision="rejected",reason=review["reason"])
         except ValueError as exc:
             entry["reason"]=str(exc)
+            if pairing:
+                result["sharing"].update(decision="rejected",reason=str(exc))
         finally:
             if not keep:
                 for file in files:

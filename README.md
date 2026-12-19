@@ -4,31 +4,108 @@ Prepare a **reusable webpage kit and review demo** from one or more screenshots.
 No original page or source code is required. The model decides what belongs
 on each layer; checked-in tooling turns that spec into reproducible files.
 
-## Install
+## Install from a terminal (no Codex required)
 
-Requires Python 3.10+ and network access to PyPI and the Playwright browser CDN.
-From a clone:
+1. Install [Python 3.10+](https://www.python.org/downloads/), then download and
+   extract this repository's ZIP or clone it with Git. Open a terminal in the
+   extracted folder. Git is not needed for a ZIP download.
+2. Run the installer:
 
-```sh
-python3 skills/scene-from-screenshots/scripts/install.py
+   ```sh
+   python3 skills/scene-from-screenshots/scripts/install.py
+   ```
+
+   On Windows, open PowerShell and use `py -3` in place of `python3`.
+   Installation needs network
+   access to PyPI and the Playwright browser CDN. The installer uses a private
+   Python environment and downloads only headless Chromium; it does not
+   require an API key, account, agent SDK, or global Python packages.
+3. Copy the printed **First check** line into your terminal and run it. The
+   printed **Scene kit command** is your launcher; substitute that command
+   for `KIT` in the examples below. You don't need to activate the environment
+   or change your PATH.
+
+On macOS and Linux, the default launcher is
+`skills/scene-from-screenshots/.venv/bin/scene-kit`.
+On Windows the installer prints the Python command instead; Windows isn't
+covered by this repository's CI.
+On Debian/Ubuntu, install your distribution's `python3-venv` package if Python
+cannot create an environment. A minimal Linux image may also need Chromium
+system libraries before installation; see
+[Playwright's Linux dependency instructions](https://playwright.dev/python/docs/browsers#install-system-dependencies).
+Those distribution-level packages may require administrator access.
+If the browser download is blocked, rerun with
+`--browser /path/to/chromium` to use an existing compatible Chromium executable
+(the Python dependencies still need PyPI on a fresh install).
+
+To update or repair, rerun the installer in the same repository with the same
+options. To uninstall the default installation, remove
+`skills/scene-from-screenshots/.venv`; leave generated kits wherever you saved
+them. Installation does not edit your shell config. Use `--venv /your/path`
+to install elsewhere; remove that environment instead if you dedicated it to
+this tool.
+
+**Optional agent integration.** Only if you want an agent to discover the skill,
+add `--skills-dir /path/to/agent/skills` (for example
+`${CODEX_HOME:-$HOME/.codex}/skills`). Restart the agent or start a new session.
+The installer will not overwrite an existing discovery copy; remove or move the
+old copy before reinstalling with that option. No agent setup is needed for the
+launcher, builds, or reviews. The old `scene-destruct` entry in this repo points
+at the same workflow.
+
+## First offline demo
+
+Save the following as `first-scene.json` in the repository folder:
+
+```json
+{
+  "version": 1,
+  "title": "First scene",
+  "scenes": [{
+    "id": "hello",
+    "size": [320, 152],
+    "background": "#eef3fc",
+    "nodes": [{
+      "id": "greeting",
+      "kind": "text",
+      "tag": "h1",
+      "text": "Hello, scene kit!",
+      "box": [16, 24, 288, 70]
+    }]
+  }]
+}
 ```
 
-The installer prints the full command prefix for `kit.py`. It creates an isolated
-environment inside the skill by default; no administrator access, account, API
-key, or global package install is needed. Use `--venv /your/path` to choose another
-location. Windows: invoke the installer with `py -3` and use the printed
-`Scripts\python.exe` path. On minimal Linux, install your distribution's venv
-and Chromium system libraries first (Playwright documents
-[`install-deps chromium`](https://playwright.dev/python/docs/browsers#install-system-dependencies)).
-If the CDN is blocked or Chromium is already available, pass
-`--browser /path/to/chromium` to the installer and use its printed command
-prefix for an explicit local browser. Run that command with `doctor` to verify it.
+Using the launcher printed after installation:
 
-To make the skill discoverable in a compatible coding agent, add
-`--skills-dir /path/to/agent/skills` (for example
-`${CODEX_HOME:-$HOME/.codex}/skills`). Restart the agent or start a new session to
-find `scene-from-screenshots`. No copy is needed when running directly from the
-repo. Keep the environment at the path printed by the installer, or rerun the installer from a copied skill to make it self-contained. The old `scene-destruct` entry in this repo points at the same workflow.
+```text
+KIT build first-scene.json first-kit
+KIT preview first-kit first-review.html
+```
+
+Open `first-review.html` in Chromium and try editing the greeting in the review
+controls. No network is needed for building this demo or opening the preview.
+This layout-only example has no reference image, so it displays no similarity
+score. For a screenshot-backed project, add your reference and describe the
+layers in the [scene spec](skills/scene-from-screenshots/references/runtime.md).
+The CLI assembles and verifies that spec; it does not invent the spec from an
+arbitrary screenshot by itself.
+
+## Recover missing art from a registered screenshot
+
+With a reference and editable draft described in the scene spec, use:
+
+```text
+KIT trial scene.json residual-review --graphic-fit
+```
+
+The trial searches for detached art next to live labels and inside existing
+`role: "decoration"` groups. A coarse `residual_regions` intent window can
+identify another decorative surface; there is no need to cut a mask by hand.
+The runtime extracts reusable assets and checks the resulting Chromium diff;
+ambiguous, clipped, or text-like evidence is left unresolved. It never uses the
+original page or source assets. See the [runtime reference](skills/scene-from-screenshots/references/runtime.md)
+for parameters and black/white proof.
 
 ## Build and hand off
 

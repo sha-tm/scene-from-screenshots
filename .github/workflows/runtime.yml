@@ -27,13 +27,17 @@ jobs:
       - name: Install runtime and Chromium
         run: |
           python skills/scene-from-screenshots/scripts/install.py --venv .venv --skills-dir .test-skills
-          .venv/bin/python .test-skills/scene-from-screenshots/scripts/kit.py doctor
+          .venv/bin/scene-kit doctor
       - name: Build, test and export the example
         run: .venv/bin/python tests/smoke.py --keep example-output
       - name: Test shared fitting through installed CLI
         run: .venv/bin/python tests/shared_fit.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
       - name: Test graphic fitting through installed CLI
         run: .venv/bin/python tests/graphic_fit.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
+      - name: Test residual carve-outs and shared matte transfer
+        run: |
+          .venv/bin/python tests/residual_art.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
+          .venv/bin/python tests/shared_residual.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
       - name: Test live typography through installed CLI
         run: .venv/bin/python tests/type_fit.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
       - name: Test calibrated text paint and phase through installed CLI

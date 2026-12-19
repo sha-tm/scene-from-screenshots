@@ -292,3 +292,41 @@ Chromium gates. A fresh build verifies the pinned identity as actually
 rendered; configured valid variable axes are explicit. The report distinguishes
 exact-family candidates from measured neighbors. This is opt-in candidate
 selection, not a promise of an exact match.
+
+### Discover missing decorative art
+
+Use the same `kit.py trial INPUT OUT --graphic-fit` path. Label-adjacent
+discovery still runs without hints. Away from labels, the runtime also scans
+existing fixed `kind: "group", role: "decoration"` surfaces without any
+per-icon hints. Open a coarse window for an unclassified decorative surface:
+
+```json
+{"residual_regions":[{"scene":"scene-main","id":"toolbar-art","box":[24,16,240,92],"purpose":"art"}]}
+```
+
+Describe intent and group larger surfaces; do not trace the desired icon.
+The search finds separate residual components and ranks their rendered
+RGB gain, reusing byte-identical transparent assets across scenes. It
+rejects overlap with known live text, controls and foreground artwork,
+aligned text-like marks, dubious edges and busy underlays. Unhinted
+decoration groups require chromatic evidence; monochrome marks may need
+explicit art intent. This isn't OCR or a guarantee about untranscribed
+marks: leave uncertain text unresolved and put it back as live text.
+
+An accepted attempt must improve its fixed native Chromium reference,
+regress no view and change no unrelated pixels. The receipt gives the
+asset ID/variant, native box, actual crop metrics and an inferred-alpha
+sheet (reference, before, after, diff, black, white); use the offline
+demo's Paint order, Matte, variant swap and text-edit controls to review.
+A single screenshot cannot prove hidden background or uniquely determine
+edge alpha. No rectangular source replay is added to the kit.
+
+Byte-identical cutouts share an asset without a new render. A possible pair
+across distinct quiet backgrounds can instead produce one joint matte: the
+runtime checks aligned silhouettes and compatible opaque detail, then measures
+Chromium's byte blending against the two known fills. At most one such pair
+gets a fresh browser comparison after both standalone placements pass.
+A pixel-identical replacement may be kept to remove the duplicate. Each shared placement must match
+or beat its independently rendered matte in RGB error and changed pixels,
+in addition to the full-frame gates. Otherwise the independent assets remain.
+Near duplicates, ambiguous alignments and textured underlays are not collapsed.
