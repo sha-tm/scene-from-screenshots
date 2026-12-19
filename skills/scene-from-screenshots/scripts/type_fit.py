@@ -314,10 +314,16 @@ class View:
             return not required,False
         state=self.page.evaluate(JS_STATE,[self.paths,False])
         path=self.paths[0]
-        _,x,y,w,h=next(b for b in state["geometry"] if b[0]==path)
-        away=min(x,y,after.width-x-w,after.height-y-h)>=8
-        styles=self.page.evaluate("""([path,away,force])=>{
+        # A box can legitimately sit flush against the canvas while its text
+        # is much smaller. Canvas clearance belongs to the live run, not to
+        # the transparent layout rectangle around it.
+        styles=self.page.evaluate("""([path,width,height,force])=>{
             const target=document.querySelector('[data-layer="'+path+'"]');
+            const label=target.querySelector('[data-live-label]')||target;
+            const range=document.createRange(); range.selectNodeContents(label);
+            const rects=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);
+            const away=rects.length>0&&rects.every(
+                r=>Math.min(r.left,r.top,width-r.right,height-r.bottom)>=8);
             const descendants=[...target.querySelectorAll('[data-live-label]')];
             const nodes=[...descendants,target];
             for(let p=target.parentElement;p;p=p.parentElement)nodes.push(p);
@@ -334,12 +340,12 @@ class View:
                 for(const [prop,val] of [['overflow','visible'],['clip','auto'],['clip-path','none'],
                     ['mask-image','none'],['-webkit-mask-image','none'],['contain','none']])
                     n.style.setProperty(prop,val,'important');
-            return true;
-        }""",[path,away,required])
+            return {away};
+        }""",[path,after.width,after.height,required])
         if styles is None:
             return True,False
         try:
-            if not away or state!=self.page.evaluate(JS_STATE,[self.paths,False]):
+            if not styles["away"] or state!=self.page.evaluate(JS_STATE,[self.paths,False]):
                 return False,True
             return hash_rgb(after)==hash_rgb(self.snap()),True
         finally:
