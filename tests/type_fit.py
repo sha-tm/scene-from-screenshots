@@ -9,10 +9,26 @@ import subprocess
 import sys
 import tempfile
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 
 def exercise(root, command):
+    sys.path.insert(0,str(Path(command[1]).parent))
+    from type_fit import ink_coverage
+    from geometry import error
+
+    # Compare weight independently: an aligned thin mark can win RGB over a
+    # shifted heavy mark while being the worse rendition of stroke coverage.
+    flat=Image.new("RGB",(80,52),"white")
+    ref,shifted,thin=[flat.copy() for i in range(3)]
+    for image,rect in ((ref,(21,23,37,29)),(shifted,(42,23,58,29)),(thin,(21,23,37,25))):
+        ImageDraw.Draw(image).rectangle(rect,fill="black")
+    assert error(ImageChops.difference(ref,thin)) < error(ImageChops.difference(ref,shifted))
+    ink=ink_coverage(ref,shifted,thin,flat,(19,21,60,31))
+    assert ink["status"]=="verified" and ink["before_error_ratio"]==0 and ink["after_error_ratio"]>0
+    ImageDraw.Draw(flat).rectangle((27,22,29,25),fill="#778899")
+    assert ink_coverage(ref,shifted,thin,flat,(19,21,60,31))["status"]=="unverified"
+
     def run(*parts, expect=None):
         proc=subprocess.run([*command,*map(str,parts)],capture_output=True,text=True,timeout=200)
         if expect:

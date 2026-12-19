@@ -230,7 +230,10 @@ font coverage check rejects any face rendered using fallback glyphs.
 
 A bounded search tests face and size templates in Chromium, uses masked
 glyph placement to propose coupled x/y offsets, and rescores finalists in all
-affected browser views. The accepted spec and offline demo must independently
+affected browser views. On confidently flat backgrounds, measured stroke
+coverage must not worsen, even if a thinner render lowers RGB error. When
+source ink cannot be isolated, weight is marked unverified rather than
+claimed as a match. The accepted spec and offline demo must independently
 reproduce the approved pixels without regression. Read `type_fit` in
 `trial.json` for face/weight, attempts, full-view MAE, and before/after scores
 inside the changed typography footprint. A no-op is a valid result, not a

@@ -65,6 +65,26 @@ def hash_rgb(image):
     return hashlib.sha256(image.tobytes()).hexdigest()
 
 
+def ink_coverage(reference, original, fitted, background, box):
+    """Measure stroke mass only on a credibly flat, already matched backdrop."""
+    l,t,r,b=box
+    guard=(max(0,l-RADIUS),max(0,t-RADIUS),
+           min(reference.width,r+RADIUS),min(reference.height,b+RADIUS))
+    back=background.crop(guard)
+    if any(hi-lo>10 for lo,hi in back.getextrema()):
+        return {"status":"unverified","reason":"Backdrop is not flat"}
+    channels=[magnitude(pixel_delta(img.crop(guard),back)) for img in (reference,original,fitted)]
+    source_ink=channels[0].point(lambda x:255 if x>=24 else 0).getbbox()
+    if (source_ink is None or any(x<=0 for x in source_ink[:2]) or
+            source_ink[2]>=back.width or source_ink[3]>=back.height):
+        return {"status":"unverified","reason":"Screenshot ink is not isolated in the local guard"}
+    source,before,after=[error(channel.point(lambda x:x if x>=4 else 0)) for channel in channels]
+    if source < 1000:
+        return {"status":"unverified","reason":"Too little attributable screenshot ink"}
+    return {"status":"verified","before_error_ratio":round(abs(before-source)/source,8),
+            "after_error_ratio":round(abs(after-source)/source,8)}
+
+
 def expanded(manifest):
     result={}
     def walk(scene,nodes,prefix=""):
@@ -130,6 +150,7 @@ class View:
         self.wrap=wrap
         self.font_rejections=0
         self.layout_rejections=0
+        self.ink_rejections=0
         self.renderer=renderer
         self.original_markup=self.page.evaluate("""paths=>paths.map(p=>
             document.querySelector('[data-layer="'+p+'"]').outerHTML)""",paths)
@@ -233,6 +254,11 @@ class View:
                 region={"box":[l,t,r-l,b-t],
                         "before_rgb_mae":round(error(pixel_delta(self.original,self.reference).crop(box))/pixels,8),
                         "after_rgb_mae":round(error(delta.crop(box))/pixels,8)}
+                ink=ink_coverage(self.reference,self.original,after,self.under,box)
+                region["ink_weight"]=ink
+                if ink["status"]=="verified" and ink["after_error_ratio"] > ink["before_error_ratio"]:
+                    self.ink_rejections+=1
+                    return None
             else:
                 region=None
             return score-self.baseline_error,count-self.baseline_changed,hash_rgb(after),region
@@ -314,7 +340,15 @@ def optimize(views, group):
             for face,size,leading,align in best[:3]:
                 for candidate_alignment in group.alignments:
                     probe((face,size,leading,candidate_alignment))
-    finalists=sorted(ranking,key=lambda x:(x[0],x[1],str(x[2]),x[3:]))[:FINALISTS]
+    ordered=sorted(ranking,key=lambda x:(x[0],x[1],str(x[2]),x[3:]))
+    per_face={}
+    for candidate in ordered:
+        per_face.setdefault(candidate[2][0],candidate)
+    # A shift-only favorite must not consume every real-render slot before
+    # alternate physical weights have actually been compared.
+    anchors=[x for x in ordered if x[2]==(None,0,0,None)][:3]
+    primary=ordered[:FINALISTS-len(per_face)-len(anchors)]
+    finalists=list(dict.fromkeys(primary+anchors+list(per_face.values())+ordered))[:FINALISTS]
     verified=[]
     for _,_,shape,dx,dy in finalists:
         values={}
@@ -333,7 +367,8 @@ def optimize(views, group):
                      "tested_font_ids":sorted({shape[0] for shape in seen if shape[0]}),
                      "rejected_font_or_shape":fallback_or_layout,
                      "font_fallback_rejections":sum(v.font_rejections for v in views.values()),
-                     "invalid_layout_rejections":sum(v.layout_rejections for v in views.values())}
+                     "invalid_layout_rejections":sum(v.layout_rejections for v in views.values()),
+                     "ink_weight_rejections":sum(v.ink_rejections for v in views.values())}
 
 
 def search(base, proof, group, browser, renderer):
