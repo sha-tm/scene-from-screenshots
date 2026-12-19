@@ -2,6 +2,7 @@
 import argparse
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -127,6 +128,7 @@ if __name__=="__main__":
     p.add_argument("--browser",type=Path)
     p.add_argument("--keep",type=Path)
     cfg=p.parse_args()
+    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH",str(Path(sys.prefix)/".browsers"))
     browser=str(cfg.browser.resolve()) if cfg.browser else None
     cmd=[sys.executable,str(cfg.kit.resolve())]+(["--browser",browser] if browser else [])
     if cfg.keep:
