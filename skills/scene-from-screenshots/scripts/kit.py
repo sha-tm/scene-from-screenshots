@@ -309,13 +309,34 @@ class SceneHTML:
                 require(not content and "asset" not in n, "Live text has no image or children")
                 if kind == "button":
                     attrs += ['type="button"']
-                if "font" in n:
+                if n.get("font"):
                     font = ident(n["font"])
                     style += [f"font-family:kit-{font},sans-serif;font-weight:{self.fonts[font]['weight']}"]
                     attrs += [f'data-font="kit-{font}"']
+                typography=n.get("typography")
+                tx=ty=0
+                if typography is not None:
+                    require(isinstance(typography,dict) and set(typography) <= {"size","leading","x","y","align"},
+                            "Invalid live typography properties")
+                    style.append("font-synthesis:none")
+                    for key,prop in (("size","font-size"),("leading","line-height")):
+                        if key in typography:
+                            value=typography[key]
+                            require(type(value) in {int,float} and 1 <= value <= 300,
+                                    "Invalid live typography size or line height")
+                            style.append(f"{prop}:{value}px")
+                    if "align" in typography:
+                        align=typography["align"]
+                        require(align in {"left","center","right"},"Invalid live typography alignment")
+                        justify={"left":"flex-start","center":"center","right":"flex-end"}[align]
+                        style.extend((f"text-align:{align}",f"justify-content:{justify}"))
+                    tx,ty=typography.get("x",0),typography.get("y",0)
+                    require(type(tx) is int and type(ty) is int and max(abs(tx),abs(ty))<=24,
+                            "Invalid live typography offset")
                 content = esc(n["text"])
-                if n.get("visual_space"):
-                    reserve = n["visual_space"]
+                reserve=n.get("visual_space")
+                if reserve:
+                    attrs.append('data-graphic-space="true"')
                     width = reserve.get("width")
                     side = reserve.get("side")
                     require(type(width) in {int,float} and 0 < width <= 96 and side in {"left","right"},
@@ -323,9 +344,13 @@ class SceneHTML:
                     spacer = '<span aria-hidden="true" style="display:inline-block;width:' + str(width) + 'px"></span>'
                     shift = reserve.get("shift",0)
                     require(type(shift) is int and abs(shift) <= 24, "Invalid visual label alignment")
-                    offset = f' style="position:relative;left:{shift}px"' if shift else ""
+                    tx+=shift
+                    # Keep no-op typography byte-equivalent to the prior renderer.
+                    offset = f' style="position:relative;left:{tx}px' + (f';top:{ty}px' if ty else '') + '"' if tx or ty else ""
                     label = f'<span data-live-label{offset}>{content}</span>'
                     content = '<span>' + (spacer+label if side == "left" else label+spacer) + '</span>'
+                elif tx or ty:
+                    content = f'<span data-live-label style="position:relative;left:{tx}px;top:{ty}px">{content}</span>'
             else:
                 require(kind in {"group", "slice"} and (kind == "slice" or "asset" not in n),
                         f"Unsupported layer: {kind}")
@@ -575,6 +600,7 @@ def main():
     mode.add_argument("--auto-fit", action="store_true", help="Run bounded automatic geometry passes")
     mode.add_argument("--shared-fit", action="store_true", help="Fit declared shared component geometry")
     mode.add_argument("--graphic-fit", action="store_true", help="Recover isolated screenshot graphics near editable labels")
+    t.add_argument("--type-fit", action="store_true", help="Fit declared live typography before optional graphic fitting")
     args = parser.parse_args()
     os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(Path(sys.prefix) / ".browsers"))
     browser = str(Path(args.browser).resolve()) if args.browser else None
@@ -606,7 +632,29 @@ def main():
         from trial import run_auto_trial, run_trial
         spec, session = args.spec.resolve(), args.session.resolve()
         services = dict(build=build_kit, gate=gating, preview=demo)
-        if args.auto_fit:
+        if args.type_fit:
+            require(not (args.auto_fit or args.shared_fit), "Run alignment and typography in separate trials")
+            from type_fit import run_type_trial
+
+            def renderer(manifest, kit):
+                return SceneHTML(manifest, lambda path: "../"+path, lambda path: resource_uri(kit/path))
+
+            if args.graphic_fit:
+                from graphic_fit import run_graphic_trial
+                from trial import save_state
+                require(not session.exists() or not any(session.iterdir()), "Choose an empty stacked trial session")
+                typed = run_type_trial(spec, session/"typography", browser, renderer=renderer, **services)
+                state = {"typography":typed, "accepted":None}
+                if typed["accepted"]:
+                    accepted_spec=spec.parent/typed["type_fit"]["accepted_spec"]
+                    graphics=run_graphic_trial(accepted_spec,session/"graphics",browser,**services)
+                    state["graphics"]=graphics
+                    accepted,stage=(graphics["accepted"],"graphics") if graphics["accepted"] else (typed["accepted"],"typography")
+                    state["accepted"]={k: stage+"/"+v for k,v in accepted.items()}
+                save_state(session,state)
+            else:
+                state = run_type_trial(spec,session,browser,renderer=renderer,**services)
+        elif args.auto_fit:
             from geometry import run_fit
 
             def fit(current, output):

@@ -198,3 +198,41 @@ in any reference view and the offline review must open. A no-op is expected
 where true text, touching ink, shadow, texture or an unclear backdrop makes
 a reusable matte unreliable. The pass does not classify all possible text
 and art or infer invisible pixels.
+
+## Live typography fitting
+
+`KIT trial SPEC NEW_SESSION --type-fit` fixes text mechanically before
+considering graphic extraction. Use only fonts included in the spec’s
+`fonts` map with their licenses. Each font ID names a real physical face
+with an authored numeric weight; include alternate weights as separate IDs.
+The fitter does not download fonts, infer an exact proprietary font from a
+screenshot, or accept synthetic bold or missing-glyph fallback.
+
+Declare `type_groups` alongside the scenes:
+
+```json
+[
+  {
+    "id": "headlines",
+    "instances": [{"scene":"desktop","layer":"headline"},{"scene":"mobile","layer":"headline"}],
+    "fonts": ["copy-regular","copy-semibold","copy-bold"],
+    "alignments": ["left","center"]
+  }
+]
+```
+
+Members are authored live text or buttons in fixed reference views. Typeface
+and offsets are shared per group; size/leading changes are deltas applied to
+each member's existing CSS so intended size differences remain. Use
+`allow_wrap: true` only if a different wrap is acceptable, without clipping.
+Words, semantics, outer boxes and unrelated paint stay locked. A browser
+font coverage check rejects any face rendered using fallback glyphs.
+
+A bounded search tests face and size templates in Chromium, uses masked
+glyph placement to propose coupled x/y offsets, and rescores finalists in all
+affected browser views. The accepted spec and offline demo must independently
+reproduce the approved pixels without regression. Read `type_fit` in
+`trial.json` for face/weight, attempts, full-view MAE, and before/after scores
+inside the changed typography footprint. A no-op is a valid result, not a
+claim that no better font exists. With both `--type-fit --graphic-fit`, the
+graphics stage starts from the verified best typography spec.

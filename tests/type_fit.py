@@ -1,0 +1,107 @@
+"""Installed browser typography: real face/weight, wrapped text, fallback, no-op."""
+import argparse
+import base64
+from copy import deepcopy
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from PIL import Image, ImageDraw
+
+
+def exercise(root, command):
+    def run(*parts, expect=None):
+        proc=subprocess.run([*command,*map(str,parts)],capture_output=True,text=True,timeout=200)
+        if expect:
+            assert proc.returncode and expect in proc.stderr, (parts,proc.stderr)
+        else:
+            assert not proc.returncode,(parts,proc.stdout,proc.stderr)
+        return proc.stdout
+
+    def write(path,data):
+        path.write_text(json.dumps(data),encoding="utf-8")
+        return path
+
+    fixtures=Path(__file__).with_name("fixtures")
+    fonts={}
+    for key,weight,license in (("dejavu-normal",400,"dejavu-core"),("open-bold",700,"open-sans"),
+                               ("open-regular",400,"open-sans")):
+        filename=key+".woff"
+        licensefile=license+"-license.txt"
+        (root/filename).write_bytes(base64.b64decode((fixtures/("type-"+filename+".b64")).read_bytes()))
+        shutil.copyfile(fixtures/("type-"+licensefile),root/licensefile)
+        fonts[key]={"file":filename,"weight":weight,"license":licensefile}
+    (root/"theme.css").write_text(".label {font-size:26px;line-height:30px;color:#ebf4ff}")
+    truth={"version":1,"fonts":fonts,"css":"theme.css","scenes":[]}
+    for i,scene in enumerate(("wide","narrow")):
+        truth["scenes"].append({"id":scene,"size":[280-i*60,128],"background":"#233143","nodes":[
+            {"id":"decor","box":[6,8,7,90],"fill":"#65738c"},
+            {"id":"caption","kind":"text","role":"ui","class":"label",
+             "box":[61,20,175 if i==0 else 155,82],"text":"TYPE CHECK" if i==0 else "TYPE\nCHECK",
+             "font":"open-bold","typography":{"size":27,"x":3,"y":2}}]})
+    run("build",write(root/"truth.json",truth),root/"truth")
+    members=[{"scene":s["id"],"layer":"caption"} for s in truth["scenes"]]
+    for s in truth["scenes"]:
+        s["reference"]=s["id"]+".png"
+        shutil.copyfile(root/"truth/proof"/(s["id"]+"--native-render.png"),root/s["reference"])
+    truth["type_groups"]=[{"id":"caption","instances":members,"fonts":["open-regular","open-bold","dejavu-normal"]}]
+    draft=deepcopy(truth)
+    for s in draft["scenes"]:
+        target=s["nodes"][1]
+        target["font"]="dejavu-normal"
+        del target["typography"]
+    src=write(root/"draft.json",draft)
+    original=src.read_bytes()
+    session=root/"fit"
+    report=json.loads(run("trial",src,session,"--type-fit"))
+    fit=report["type_fit"]
+    assert fit["decision"]=="improved",fit
+    trial=fit["groups"][0]
+    assert trial["face"]=="open-bold" and trial["weight"]==700,trial
+    assert trial["shift_px"]==[3,2],trial
+    assert trial["unrelated_changed_pixels"]==0 and trial["font_fallback_rejections"]>0
+    assert all(value==0 for value in fit["final"].values()),fit
+    result=json.loads((root/fit["accepted_spec"]).read_text())
+    for a,b in zip(result["scenes"],truth["scenes"]):
+        assert a["nodes"]==b["nodes"],(a,b)
+    assert src.read_bytes()==original
+    assert (session/report["accepted"]["preview"]).is_file()
+    no=json.loads(run("trial",root/fit["accepted_spec"],root/"exact","--type-fit"))
+    assert no["type_fit"]["decision"]=="unchanged" and no["type_fit"]["groups"][0]["reason"]=="Already exact"
+
+    # On a second independent reference, leave artwork out of the authored
+    # input; the graphics stage must still see the label wrapper after fitting.
+    no_mark=deepcopy(draft)
+    no_mark["scenes"]=no_mark["scenes"][:1]
+    no_mark["type_groups"][0]["instances"]=members[:1]
+    truth_image=Image.open(root/"wide.png").convert("RGB")
+    icon=Image.new("RGBA",(22,22))
+    draw=ImageDraw.Draw(icon)
+    draw.ellipse((1,1,20,20),outline="#ebf4ff",width=2)
+    draw.line((5,11,16,11),fill="#ebf4ff",width=2)
+    truth_image.paste(icon,(30,25),icon)
+    truth_image.save(root/"wide-with-icon.png")
+    no_mark["scenes"][0]["reference"]="wide-with-icon.png"
+    out=json.loads(run("trial",write(root/"both.json",no_mark),root/"both","--type-fit","--graphic-fit"))
+    assert out["typography"]["type_fit"]["decision"]=="improved",out
+    assert out["graphics"]["graphic_fit"]["decision"]=="improved",out
+    assert out["accepted"]["preview"].startswith("graphics/"),out
+    print("PASS: genuine licensed face/weight and offset, preserve line wraps, reject missing glyphs, exact no-op, type before art")
+
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser()
+    p.add_argument("--kit",type=Path,required=True)
+    p.add_argument("--browser",type=Path)
+    p.add_argument("--keep",type=Path)
+    args=p.parse_args()
+    command=[sys.executable,str(args.kit.resolve())]+(["--browser",str(args.browser.resolve())] if args.browser else [])
+    if args.keep:
+        args.keep.mkdir()
+        exercise(args.keep.resolve(),command)
+    else:
+        with tempfile.TemporaryDirectory() as work:
+            exercise(Path(work),command)

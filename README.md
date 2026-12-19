@@ -49,7 +49,10 @@ the baseline, with the original spec untouched. For declared repeated components
 size, spacing and text placement with independent fixed-scene anchors; it
 keeps only verified gains and never rewrites the input spec. For stalled labels and
 unexplained nearby spacing, `KIT trial SPEC SESSION --graphic-fit` can recover
-isolated graphics while retaining editable words and verified offline delivery.
+isolated graphics while retaining editable words and verified offline delivery. For live
+typography, `KIT trial SPEC SESSION --type-fit` compares licensed bundled
+faces and weights with size/leading and baseline changes without changing
+words or geometry. Combine `--type-fit --graphic-fit` to fit text first.
 
 Open the output's **`index.html`** in Chromium, or serve the folder with
 `python -m http.server --directory output/kit --bind 127.0.0.1`. Its interactive

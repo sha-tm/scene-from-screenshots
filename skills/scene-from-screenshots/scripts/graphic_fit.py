@@ -98,11 +98,11 @@ def marker(text, hint):
 
 
 JS_LABELS = """() => [...document.querySelectorAll('[data-kind="text"],[data-kind="button"]')]
-  .filter(n => n.getBoundingClientRect().width > 0 && !n.querySelector('[data-live-label]'))
+  .filter(n => n.getBoundingClientRect().width > 0 && !n.hasAttribute('data-graphic-space'))
   .map(n => [n.dataset.layer, n.dataset.kind, n.dataset.role, n.textContent])"""
 JS_RECTS = """([path,start,end]) => {
   const node=document.querySelector('[data-layer="'+path+'"]');
-  const text=node.firstChild;
+  const text=(node.querySelector('[data-live-label]')||node).firstChild;
   if (!text || text.nodeType!==3) return null;
   const rect=(a,b) => {
     const r=document.createRange(); r.setStart(text,a); r.setEnd(text,b);
