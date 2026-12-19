@@ -146,7 +146,7 @@ def exercise(root, command):
     short_result=json.loads(run("trial",write(root/"short.json",short),root/"short","--type-fit"))["type_fit"]
     sr=short_result["groups"][0]
     assert not sr["tracking_tested"] and not sr["word_spacing_tested"],sr
-    assert any(sr["shift_px"]) and sr["target_regions"]["wide/native"]["after_changed_pixels"]==0,sr
+    assert sr["decision"]=="accepted" and any(sr["shift_px"]) and sr["target_regions"]["wide/native"]["after_changed_pixels"]==0,sr
     print("PASS: genuine face/weight, signed fractional tracking and word gap, single-glyph positioning, wrap, ink, type before graphics")
 
 

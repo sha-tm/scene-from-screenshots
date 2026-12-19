@@ -238,6 +238,7 @@ class View:
         self.font_rejections=0
         self.layout_rejections=0
         self.ink_rejections=0
+        self.proof_rejections=dict(rgb=0,changed_pixels=0,clipped_ink=0,collateral=0)
         self.renderer=renderer
         self.original_markup=self.page.evaluate("""paths=>paths.map(p=>
             document.querySelector('[data-layer="'+p+'"]').outerHTML)""",paths)
@@ -415,19 +416,24 @@ class View:
             score=error(delta)
             count=self.reference.width*self.reference.height-magnitude(delta).histogram()[0]
             if score>self.baseline_error or count>self.baseline_changed:
+                self.proof_rejections["rgb"]+=int(score>self.baseline_error)
+                self.proof_rejections["changed_pixels"]+=int(count>self.baseline_changed)
                 return None
             clipping_ok,guarded=self.clipping_guard(after,required=not safe)
             if not clipping_ok:
+                self.proof_rejections["clipped_ink"]+=1
                 self.layout_rejections+=1
                 return None
             self.hide()
             hidden=self.snap()
             if not safe and not ink_inside(after,hidden,state,self.paths[0]):
+                self.proof_rejections["clipped_ink"]+=1
                 self.layout_rejections+=1
                 return None
             try:
                 region=checked_region(self.reference,self.original,after,self.under,hidden)
             except ValueError:
+                self.proof_rejections["collateral"]+=1
                 return None
             if guarded and region is not None:
                 region["requires_fresh_clipping_check"]=True
@@ -774,44 +780,56 @@ def optimize(views, group, progress=lambda _:None):
             answer=verify(hypothesis,palette)
             if answer:
                 verified.append(answer)
-    # Only when the ordinary search found no safe improvement: check the best
-    # run in each coupled tracking/word-spacing sign pair at nearby phases.
-    # This preserves sign diversity without widening the normal browser budget.
+    # Only if the normal search found no safe fit: preserve coupled sign
+    # diversity, or check position alone for an underdetermined run.
     rescue_finalists=0
-    if not verified and track_ok and words_ok:
-        for track_sign,word_sign in ((-1,-1),(-1,1),(1,-1),(1,1)):
-            choice=next((c for c in ordered if not any(c[2][:4]) and
-                         c[2][4]*track_sign>0 and c[2][5]*word_sign>0),None)
-            if choice is None:
-                continue
-            _,_,shape,x,y=choice
-            candidates=[]
-            for ox,oy in ((0,0),(0,-.5),(0,.5),(-.5,0),(.5,0)):
-                dx,dy=x+ox,y+oy
-                if max(abs(dx),abs(dy))>RADIUS:
-                    continue
-                previews=[(v,v.candidate(shape,dx,dy)) for v in views.values()]
-                if any(im is None for v,im in previews):
-                    continue
-                try:
-                    loss=sum(Proxy(v,im).score(0,0) for v,im in previews)
-                except ValueError:
-                    continue
-                candidates.append((loss,abs(dx)+abs(dy),shape,dx,dy))
-            for candidate in sorted(candidates,key=rank)[:2]:
+    rescue=[]
+    if not verified:
+        if track_ok and words_ok:
+            for track_sign,word_sign in ((-1,-1),(-1,1),(1,-1),(1,1)):
+                choice=next((c for c in ordered if not any(c[2][:4]) and
+                             c[2][4]*track_sign>0 and c[2][5]*word_sign>0),None)
+                if choice:
+                    rescue.append(choice)
+        else:
+            # First-letter position is already proposed by the usual raster.
+            # If it did not verify, remeasure the same positions after paint
+            # settles rather than introducing a new motion or spacing search.
+            for candidate in [c for c in ordered if c[2]==ZERO][:2]:
                 rescue_finalists+=1
                 answer=verify(candidate,settle=True)
                 if answer:
                     verified.append(answer)
+    for _,_,shape,x,y in rescue:
+        candidates=[]
+        for ox,oy in ((0,0),(0,-.5),(0,.5),(-.5,0),(.5,0)):
+            dx,dy=x+ox,y+oy
+            if max(abs(dx),abs(dy))>RADIUS:
+                continue
+            previews=[(v,v.candidate(shape,dx,dy)) for v in views.values()]
+            if any(im is None for v,im in previews):
+                continue
+            try:
+                loss=sum(Proxy(v,im).score(0,0) for v,im in previews)
+            except ValueError:
+                continue
+            candidates.append((loss,abs(dx)+abs(dy),shape,dx,dy))
+        for candidate in sorted(candidates,key=rank)[:2]:
+            rescue_finalists+=1
+            answer=verify(candidate,settle=True)
+            if answer:
+                verified.append(answer)
     verified.sort(key=final_rank)
     return verified,{"browser_shapes":len(seen),"browser_finalists":len(verified_cache),
-                     "coupled_spacing_rescue_finalists":rescue_finalists,
+                     "late_rescue_finalists":rescue_finalists,
                      "solid_ink_hypotheses":paint_trials,
                      "tested_font_ids":sorted({shape[0] for shape in seen if shape[0]}),
                      "rejected_font_or_shape":fallback_or_layout,
                      "font_fallback_rejections":sum(v.font_rejections for v in views.values()),
                      "invalid_layout_rejections":sum(v.layout_rejections for v in views.values()),
                      "ink_weight_rejections":sum(v.ink_rejections for v in views.values()),
+                     "proof_rejections":{reason:sum(v.proof_rejections[reason] for v in views.values())
+                                         for reason in next(iter(views.values())).proof_rejections},
                      "spacing_hypotheses_from_glyphs":len(anchors),
                      "tracking_tested":track_ok,"word_spacing_tested":words_ok,
                      "clipped_captures":sum(v.clipped_captures for v in views.values()),
