@@ -299,7 +299,9 @@ class View:
             name=self.cdp.send("DOM.querySelector",{"nodeId":document,"selector":f'[data-layer="{p}"]'})["nodeId"]
             faces=self.cdp.send("CSS.getPlatformFontsForNode",{"nodeId":name})["fonts"]
             used=[f for f in faces if f["glyphCount"]]
-            if not used or not all(f["isCustomFont"] for f in used):
+            expected=self.page.locator(f'[data-layer="{p}"]').get_attribute("data-font-postscript")
+            if not used or not all(f["isCustomFont"] and (not expected or
+                    f.get("postScriptName")==expected) for f in used):
                 return False
         return True
 

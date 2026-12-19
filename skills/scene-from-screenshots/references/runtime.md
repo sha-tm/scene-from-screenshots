@@ -262,3 +262,33 @@ Nearby fractional placement phases may be rescored with the same full-view
 proof. A candidate may produce exactly the same pixels at more than one
 phase; the result proves the tested pixels rather than unique source CSS.
 One-level channel differences still count as changed pixels.
+
+### Optional portable font lookup
+
+`kit.py fonts "Google Sans" --text "Editable title"` lists exact physical
+host faces and independently pinned redistributable candidates. `fonts auto`
+resolves the fixed 20 downloaded-font names in prevalence order; the first-choice body/platform probes remain a separate baseline list. Host aliases and substitutes are
+not exact faces; system-only candidates are not copied into a kit. The two
+October 2026 popularity lists in `font-registry.json` distinguish 556
+first-choice body values from 566 homepages' downloaded-font observations.
+The separate mock ranks use neutral shaped glyph contours, advances and
+vertical metrics, not captures or source files from the site being recreated.
+A close mock remains an approximation, even if a particular label matches.
+
+To prepare a former cache miss explicitly, run `kit.py fonts FAMILY --install
+--cache DIR`. Normal lookup and rendering do not fetch fonts. Preparation
+checks the installed face first. It otherwise verifies pins for official
+source/notice bytes and the lossless prepared font. You can also prefill the
+cache offline with the exact `ID.woff` or `ID.woff2` and `ID-license.txt`.
+A system-only face does not make an offline kit portable. Unknown names,
+unavailable versions, missing glyphs, or mismatched checksums never fall back
+under the requested identity.
+
+Add `"font_lookup":{"family":"Google Sans","weight":400,"width":5}` to
+a type group (or `"family":"auto"`), preserve its authored candidate list,
+and run `kit.py trial … --type-fit --font-cache DIR`. At most three new
+eligible faces per group, within the six-face limit, are offered to existing
+Chromium gates. A fresh build verifies the pinned identity as actually
+rendered; configured valid variable axes are explicit. The report distinguishes
+exact-family candidates from measured neighbors. This is opt-in candidate
+selection, not a promise of an exact match.

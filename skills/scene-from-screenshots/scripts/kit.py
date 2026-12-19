@@ -143,6 +143,16 @@ class Kit:
             shutil.copyfile(src, self.out / dest)
             shutil.copyfile(lic, self.out / destlic)
             self.fonts[key] = {"file": dest, "license": destlic, "weight": weight}
+            if "sha256" in entry:
+                require(hashlib.sha256(src.read_bytes()).hexdigest()==entry["sha256"],
+                        f"Bundled font identity changed: {key}")
+                ps=entry.get("postscript")
+                require(isinstance(ps,str) and 0<len(ps)<=160,"Missing physical font identity")
+                axes=entry.get("axes") or {}
+                require(isinstance(axes,dict) and len(axes)<=8 and
+                        all(re.fullmatch(r"[A-Za-z0-9]{4}",k) and type(v) in {int,float}
+                            and abs(v)<=10000 for k,v in axes.items()),"Invalid verified font axes")
+                self.fonts[key].update(sha256=entry["sha256"],postscript=ps,axes=axes)
         shutil.copyfile(HERE / "scene.css", self.out / "scene.css")
         if self.data.get("css"):
             shutil.copyfile(local(self.src, self.data["css"], {".css"}), self.out / "theme.css")
@@ -313,6 +323,13 @@ class SceneHTML:
                     font = ident(n["font"])
                     style += [f"font-family:kit-{font},sans-serif;font-weight:{self.fonts[font]['weight']}"]
                     attrs += [f'data-font="kit-{font}"']
+                    postscript=self.fonts[font].get("postscript")
+                    if postscript:
+                        attrs.append(f'data-font-postscript="{esc(postscript)}"')
+                        axes=self.fonts[font].get("axes") or {}
+                        if axes:
+                            decl=", ".join(f'"{k}" {v}' for k,v in sorted(axes.items()))
+                            style.append(f"font-optical-sizing:none;font-variation-settings:{decl}")
                 typography=n.get("typography")
                 tx=ty=0
                 if typography is not None:
@@ -435,7 +452,7 @@ def capture(out, manifest, refs, executable):
                 width = page.evaluate("document.documentElement.scrollWidth")
                 require(scene["layout"] == "fixed" or width <= w, f"Horizontal overflow in {key}/{name}: {width}px")
                 rows = page.locator("[data-font]").evaluate_all("""nodes => nodes.map(n => ({
-                    id:n.dataset.layer, family:n.dataset.font, text:n.textContent.trim()
+                    id:n.dataset.layer, family:n.dataset.font, postscript:n.dataset.fontPostscript, text:n.textContent.trim()
                 })).filter(n => n.text)""")
                 root = cdp.send("DOM.getDocument")["root"]["nodeId"]
                 faces = {}
@@ -446,7 +463,8 @@ def capture(out, manifest, refs, executable):
                     loaded = page.evaluate("(family) => [...document.fonts].some(f => f.family === family && f.status === 'loaded')",
                                            row["family"])
                     require(loaded and faces[row["id"]] and
-                            all(f["isCustomFont"] for f in faces[row["id"]]),
+                            all(f["isCustomFont"] and (not row.get("postscript") or
+                                f.get("postScriptName")==row["postscript"]) for f in faces[row["id"]]),
                             f"Bundled font did not cover {key}/{name}/{row['id']}")
                 base = f"proof/{key}--{name}"
                 swaps = check_variants(page, manifest["assets"])
@@ -589,6 +607,13 @@ def main():
     b.add_argument("output", type=Path, help="New directory for the portable kit")
     b.add_argument("--baseline", type=Path, help="Previous proof.json; reject regressions")
     commands.add_parser("doctor", help="Check if the installed Chromium can run")
+    fonts = commands.add_parser("fonts", help="Inspect trusted system and portable font candidates")
+    fonts.add_argument("family")
+    fonts.add_argument("--weight", type=int, default=400)
+    fonts.add_argument("--width", type=int, choices=range(1,10), default=5)
+    fonts.add_argument("--text", default="")
+    fonts.add_argument("--install", action="store_true", help="Explicitly prepare missing licensed font files from pinned upstream sources")
+    fonts.add_argument("--cache", type=Path, default=Path.home()/".cache"/"scene-kit"/"fonts")
     z = commands.add_parser("archive", help="Bundle a previously built kit")
     z.add_argument("kit", type=Path)
     z.add_argument("output", type=Path)
@@ -609,9 +634,18 @@ def main():
     mode.add_argument("--shared-fit", action="store_true", help="Fit declared shared component geometry")
     mode.add_argument("--graphic-fit", action="store_true", help="Recover isolated screenshot graphics near editable labels")
     t.add_argument("--type-fit", action="store_true", help="Fit declared live typography before optional graphic fitting")
+    t.add_argument("--font-cache", type=Path, help="Enable offline preverified font_lookup candidates during --type-fit")
     args = parser.parse_args()
     os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(Path(sys.prefix) / ".browsers"))
     browser = str(Path(args.browser).resolve()) if args.browser else None
+    if args.command == "fonts":
+        from font_registry import inspect,prepare
+        installed=prepare(args.family,args.weight,args.width,args.text,args.cache) if args.install else None
+        found=inspect(args.family,args.weight,args.width,args.text,args.cache,browser)
+        if installed is not None:
+            found["prepared"]=installed
+        print(json.dumps(found,indent=2))
+        return
     if args.command == "doctor":
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
@@ -640,6 +674,11 @@ def main():
         from trial import run_auto_trial, run_trial
         spec, session = args.spec.resolve(), args.session.resolve()
         services = dict(build=build_kit, gate=gating, preview=demo)
+        lookup=None
+        if args.font_cache:
+            require(args.type_fit,"--font-cache requires --type-fit")
+            from font_registry import stage
+            spec,lookup=stage(spec,args.font_cache)
         if args.type_fit:
             require(not (args.auto_fit or args.shared_fit), "Run alignment and typography in separate trials")
             from type_fit import run_type_trial
@@ -679,6 +718,10 @@ def main():
             state = run_graphic_trial(spec, session, browser, **services)
         else:
             state = run_trial(spec, session, browser, **services)
+        if lookup is not None:
+            from trial import save_state
+            state["font_lookup"]=lookup
+            save_state(session,state)
         print(json.dumps(state, ensure_ascii=False, indent=2))
         return
     build_kit(args.spec, args.output, browser, args.baseline)

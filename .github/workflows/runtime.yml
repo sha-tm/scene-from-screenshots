@@ -40,6 +40,8 @@ jobs:
         run: .venv/bin/python tests/type_paint.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
       - name: Test unclipped browser text and invisible ascenders
         run: .venv/bin/python tests/type_clip.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
+      - name: Test pinned offline font registry and Chromium identity
+        run: .venv/bin/python tests/font_registry_test.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
       - uses: actions/upload-artifact@v4
         with:
           name: example-scene-kit-${{ matrix.os }}
