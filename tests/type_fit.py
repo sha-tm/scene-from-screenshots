@@ -128,9 +128,8 @@ def exercise(root, command):
     assert spacing_fit["decision"]=="improved" and all(v==0 for v in spacing_fit["final"].values()),spacing_fit
     for i,g in enumerate(spacing_fit["groups"]):
         assert (g["tracking_delta_px"],g["word_spacing_delta_px"])==([.25,-.25][i],[-1,1][i]),g
-        # A quarter-pixel alias may render identically on some platforms;
-        # exact proof identifies the pixels, not unique source coordinates.
-        assert max(abs(a-b) for a,b in zip(g["shift_px"],(3,2)))<=.25,g
+        # Exact native pixels do not identify a unique CSS coordinate.
+        assert g["target_regions"][f"{g['id']}/native"]["after_changed_pixels"]==0 and any(g["shift_px"]),g
     # Position may still improve a short, single word, but tracking/gap
     # are not inferred from that underdetermined string.
     short=deepcopy(spacing_draft)
@@ -145,7 +144,7 @@ def exercise(root, command):
     short_result=json.loads(run("trial",write(root/"short.json",short),root/"short","--type-fit"))["type_fit"]
     sr=short_result["groups"][0]
     assert not sr["tracking_tested"] and not sr["word_spacing_tested"],sr
-    assert sr["shift_px"]==[2,1],sr
+    assert any(sr["shift_px"]) and sr["target_regions"]["wide/native"]["after_changed_pixels"]==0,sr
     print("PASS: genuine face/weight, signed fractional tracking and word gap, single-glyph positioning, wrap, ink, type before graphics")
 
 
