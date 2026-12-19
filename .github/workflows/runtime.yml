@@ -1,29 +1,36 @@
 name: Scene kit runtime
 on:
-  push:
   pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
   smoke:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install runtime and Chromium
+      - name: Install Linux Chromium libraries
+        if: runner.os == 'Linux'
         run: |
-          python -m pip install playwright==1.62.0
+          python -m pip install -r skills/scene-from-screenshots/scripts/requirements.txt
           python -m playwright install-deps chromium
-          python skills/scene-from-screenshots/scripts/install.py --venv .venv
+      - name: Install runtime and Chromium
+        run: python skills/scene-from-screenshots/scripts/install.py --venv .venv
       - name: Build, test and export the example
         run: .venv/bin/python tests/smoke.py --keep example-output
       - uses: actions/upload-artifact@v4
         with:
-          name: example-scene-kit
+          name: example-scene-kit-${{ matrix.os }}
           path: |
             example-output/review.html
             example-output/kit.zip
