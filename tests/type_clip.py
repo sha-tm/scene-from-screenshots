@@ -4,6 +4,7 @@ import base64
 from copy import deepcopy
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -43,6 +44,11 @@ def exercise(root, command, browser_path):
         {"id":"latin","size":[520,112],"background":"#ffffff","nodes":[
             {"id":"label","kind":"text","box":[40,20,440,64],"font":"open-bold",
              "text":"TYPE CHECK NOW","typography":{"size":27,"leading":40}}]}]}
+    tight=deepcopy(truth["scenes"][1])
+    tight.update(id="tight",size=[240,40])
+    tight["nodes"][0].update(box=[8,1,220,38],
+                             typography={"size":27,"leading":30})
+    truth["scenes"].append(tight)
     run("build",write("truth.json",truth),root/"truth")
     draft=deepcopy(truth)
     draft["scenes"]=draft["scenes"][:1]
@@ -64,6 +70,7 @@ def exercise(root, command, browser_path):
     (root/"clipped.css").write_text(".text {clip-path:inset(0px 0px 40px 0px)}\n",encoding="utf-8")
     clipped["css"]="clipped.css"
     run("build",write("clipped.json",clipped),root/"clipped")
+    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH",str(Path(sys.prefix)/".browsers"))
     with sync_playwright() as pw,pw.chromium.launch(executable_path=browser_path) as chromium:
         page=chromium.new_page(viewport={"width":520,"height":112})
         for folder,key,forced,ok in (("truth","arabic",True,True),
@@ -77,6 +84,14 @@ def exercise(root, command, browser_path):
             assert view.clipping_guard(view.snap(),forced)==(ok,True),(folder,key)
             margin=page.evaluate(JS_STATE,[["label"],True])["text"][0][4]
             assert margin>2 if key=="arabic" else margin<=2,(key,margin)
+        page.set_viewport_size({"width":240,"height":40})
+        page.goto((root/"truth/scenes/tight.html").as_uri())
+        page.evaluate("document.fonts.ready")
+        snapshot=view.snap()
+        assert view.clipping_guard(snapshot)==(True,False)
+        # Tight stock-canvas bounds are not evidence of authored clipping.
+        rect=page.evaluate("""()=>document.querySelector('[data-layer="label"]').getBoundingClientRect().top""")
+        assert rect<8,rect
     print("PASS: invisible ascenders accepted; clipped Arabic and nominally-safe Latin rejected")
 
 

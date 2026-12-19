@@ -323,7 +323,7 @@ class View:
             const range=document.createRange(); range.selectNodeContents(label);
             const rects=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);
             const away=rects.length>0&&rects.every(
-                r=>Math.min(r.left,r.top,width-r.right,height-r.bottom)>=8);
+                r=>Math.min(r.left,r.top,width-r.right,height-r.bottom)>=0);
             const descendants=[...target.querySelectorAll('[data-live-label]')];
             const nodes=[...descendants,target];
             for(let p=target.parentElement;p;p=p.parentElement)nodes.push(p);
@@ -331,8 +331,11 @@ class View:
                 const c=getComputedStyle(n);
                 if(c.clipPath!=='none'||c.maskImage!=='none'||c.clip!=='auto'||
                    /paint|strict|content/.test(c.contain))return true;
-                const isScene=n.matches('.scene.fixed')||n===document.documentElement||n===document.body;
-                return !(away&&isScene) && (c.overflowX!=='visible'||c.overflowY!=='visible');
+                // The kit's standard viewport clip is not an authored text
+                // clip. Tight native screenshots often have no spare margin.
+                if(n.matches('.scene.fixed')&&c.overflowX==='hidden'&&c.overflowY==='hidden')
+                    return false;
+                return c.overflowX!=='visible'||c.overflowY!=='visible';
             };
             if(!force&&!nodes.some(hasClip))return null;
             window.__unclipProbe=nodes.map(n=>[n,n.getAttribute('style')]);
@@ -367,7 +370,7 @@ class View:
                                              self.clip_under.crop(box))
         return result
 
-    def candidate(self,shape,dx=0,dy=0,*,verify=False,inks=None):
+    def candidate(self,shape,dx=0,dy=0,*,verify=False,inks=None,settle=False):
         markup=[]
         try:
             for path,node,metrics in zip(self.paths,self.nodes,self.base["text"]):
@@ -402,6 +405,11 @@ class View:
                     return None
             if not verify:
                 return self.clipped()
+            if settle:
+                self.page.evaluate("""() => Promise.race([
+                    new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+                    new Promise(resolve => setTimeout(resolve,120))
+                ])""")
             after=self.snap()
             delta=pixel_delta(after,self.reference)
             score=error(delta)
@@ -619,15 +627,15 @@ def optimize(views, group, progress=lambda _:None):
     def rank(row):
         return row[0],row[1],str(row[2]),row[3:]
 
-    def verify(candidate,inks=None):
+    def verify(candidate,inks=None,*,settle=False):
         nonlocal first
         _,_,shape,dx,dy=candidate
-        key=(shape,dx,dy,tuple(sorted((inks or {}).items())))
+        key=(shape,dx,dy,tuple(sorted((inks or {}).items())),settle)
         if key in verified_cache:
             return verified_cache[key]
         values={}
         for name,view in views.items():
-            score=view.candidate(shape,dx,dy,verify=True,inks=inks)
+            score=view.candidate(shape,dx,dy,verify=True,inks=inks,settle=settle)
             if score is None:
                 break
             values[name]=score
@@ -766,8 +774,38 @@ def optimize(views, group, progress=lambda _:None):
             answer=verify(hypothesis,palette)
             if answer:
                 verified.append(answer)
+    # Only when the ordinary search found no safe improvement: check the best
+    # run in each coupled tracking/word-spacing sign pair at nearby phases.
+    # This preserves sign diversity without widening the normal browser budget.
+    rescue_finalists=0
+    if not verified and track_ok and words_ok:
+        for track_sign,word_sign in ((-1,-1),(-1,1),(1,-1),(1,1)):
+            choice=next((c for c in ordered if not any(c[2][:4]) and
+                         c[2][4]*track_sign>0 and c[2][5]*word_sign>0),None)
+            if choice is None:
+                continue
+            _,_,shape,x,y=choice
+            candidates=[]
+            for ox,oy in ((0,0),(0,-.5),(0,.5),(-.5,0),(.5,0)):
+                dx,dy=x+ox,y+oy
+                if max(abs(dx),abs(dy))>RADIUS:
+                    continue
+                previews=[(v,v.candidate(shape,dx,dy)) for v in views.values()]
+                if any(im is None for v,im in previews):
+                    continue
+                try:
+                    loss=sum(Proxy(v,im).score(0,0) for v,im in previews)
+                except ValueError:
+                    continue
+                candidates.append((loss,abs(dx)+abs(dy),shape,dx,dy))
+            for candidate in sorted(candidates,key=rank)[:2]:
+                rescue_finalists+=1
+                answer=verify(candidate,settle=True)
+                if answer:
+                    verified.append(answer)
     verified.sort(key=final_rank)
     return verified,{"browser_shapes":len(seen),"browser_finalists":len(verified_cache),
+                     "coupled_spacing_rescue_finalists":rescue_finalists,
                      "solid_ink_hypotheses":paint_trials,
                      "tested_font_ids":sorted({shape[0] for shape in seen if shape[0]}),
                      "rejected_font_or_shape":fallback_or_layout,
