@@ -57,25 +57,34 @@ def exercise(root, kit, browser):
 
     lookup=json.loads(run("fonts",m["family"],"--weight",700,"--text","TYPE CHECK NOW","--cache",cache))
     assert lookup["portable"][0]["portable_ready"],lookup
+    # Do not let host system-ui choose a different wrap before the type
+    # pass. This fixture tests identity; dedicated typography/clip tests
+    # exercise both narrow text and intentional clipping.
+    draft_font=root/"draft-dejavu.woff"
+    draft_font.write_bytes(base64.b64decode((fixture/"type-dejavu-normal.woff.b64").read_bytes()))
+    draft_license=root/"draft-dejavu-license.txt"
+    draft_license.write_bytes((fixture/"type-dejavu-core-license.txt").read_bytes())
     truth={"version":1,"fonts":{"ground":{"file":"cache/"+font.name,"license":"cache/"+license.name,
            "weight":700,"postscript":m["postscript"],"sha256":sha(font.read_bytes())}},
-           "scenes":[{"id":"scene","size":[300,95],"background":"#ffffff","nodes":[
-               {"id":"label","kind":"text","box":[28,18,244,56],"font":"ground",
+           "scenes":[{"id":"scene","size":[440,142],"background":"#ffffff","nodes":[
+               {"id":"label","kind":"text","box":[32,31,370,76],"font":"ground",
                 "text":"TYPE CHECK NOW","typography":{"size":27,"leading":38}}]}]}
     run("build",write("truth.json",truth),root/"truth")
     # Matching family aliases or custom-face status alone cannot spoof PS identity.
     truth["fonts"]["ground"]["postscript"]="Pretend-System-Face"
     assert "Bundled font did not cover" in run("build",write("spoof.json",truth),root/"spoof",ok=False)
     draft=truth
-    draft["fonts"]={}
-    draft["scenes"][0]["nodes"][0].pop("font")
+    draft["fonts"]={"draft-dejavu":{"file":draft_font.name,"license":draft_license.name,"weight":400}}
+    draft["scenes"][0]["nodes"][0]["font"]="draft-dejavu"
     draft["scenes"][0]["reference"]="scene.png"
     shutil.copyfile(root/"truth/proof/scene--native-render.png",root/"scene.png")
     draft["type_groups"]=[{"id":"text","instances":[{"scene":"scene","layer":"label"}],"fonts":[],
                           "font_lookup":{"family":m["family"],"weight":700}}]
     spec=write("draft.json",draft)
     state=json.loads(run("trial",spec,root/"fitted","--type-fit","--font-cache",cache))
+    assert state["type_fit"]["baseline"]["scene/native"]>0,state
     assert state["type_fit"]["final"]["scene/native"]==0,state
+    assert state["type_fit"]["groups"][0]["face"]=="test-open-bold",state
     assert state["font_lookup"][0]["portable"][0]["status"]=="exact-family",state
     font.write_bytes(font.read_bytes()+b"\x00")
     assert "checksum mismatch" in run("fonts",m["family"],"--weight",700,"--cache",cache,ok=False)
