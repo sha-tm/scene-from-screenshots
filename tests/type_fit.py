@@ -105,7 +105,46 @@ def exercise(root, command):
     assert out["typography"]["type_fit"]["decision"]=="improved",out
     assert out["graphics"]["graphic_fit"]["decision"]=="improved",out
     assert out["accepted"]["preview"].startswith("graphics/"),out
-    print("PASS: genuine licensed face/weight and offset, preserve line wraps, reject missing glyphs, exact no-op, type before art")
+    # Both signs start from authored fractional CSS, not hardcoded zero.
+    (root/"theme.css").write_text((root/"theme.css").read_text()+
+        ".track {letter-spacing:.25px;word-spacing:.5px}")
+    spacing=deepcopy(truth)
+    spacing["type_groups"]=[]
+    for i,scene in enumerate(spacing["scenes"]):
+        scene["size"]=[300-i*20,128]
+        scene.pop("reference")
+        label=scene["nodes"][1]
+        label["class"]="label track"
+        label.update(box=[44,20,225,82],text="TYPE CHECK NOW" if i==0 else "TYPE CHECK\nNOW")
+        label["typography"]={"size":27,"x":3,"y":2,"tracking":[.5,0][i],"word_spacing":[-.5,1.5][i]}
+        spacing["type_groups"].append({"id":scene["id"],"instances":[members[i]],"fonts":[]})
+    run("build",write(root/"spacing-truth.json",spacing),root/"spacing-truth")
+    spacing_draft=deepcopy(spacing)
+    for scene in spacing_draft["scenes"]:
+        scene["reference"]="spacing-"+scene["id"]+".png"
+        shutil.copyfile(root/"spacing-truth/proof"/(scene["id"]+"--native-render.png"),root/scene["reference"])
+        scene["nodes"][1]["typography"]={"size":27}
+    spacing_fit=json.loads(run("trial",write(root/"spacing.json",spacing_draft),root/"spacing","--type-fit"))["type_fit"]
+    assert spacing_fit["decision"]=="improved" and all(v==0 for v in spacing_fit["final"].values()),spacing_fit
+    for i,g in enumerate(spacing_fit["groups"]):
+        assert (g["tracking_delta_px"],g["word_spacing_delta_px"],g["shift_px"])==(
+            [.25,-.25][i],[-1,1][i],[3,2]),g
+    # Position may still improve a short, single word, but tracking/gap
+    # are not inferred from that underdetermined string.
+    short=deepcopy(spacing_draft)
+    short["scenes"]=short["scenes"][:1]
+    short["type_groups"]=short["type_groups"][:1]
+    short["scenes"][0].pop("reference")
+    short["scenes"][0]["nodes"][1].update(text="T",typography={"size":27,"x":2,"y":1})
+    run("build",write(root/"short-truth.json",short),root/"short-truth")
+    short["scenes"][0]["reference"]="short.png"
+    short["scenes"][0]["nodes"][1]["typography"]={"size":27}
+    shutil.copyfile(root/"short-truth/proof/wide--native-render.png",root/"short.png")
+    short_result=json.loads(run("trial",write(root/"short.json",short),root/"short","--type-fit"))["type_fit"]
+    sr=short_result["groups"][0]
+    assert not sr["tracking_tested"] and not sr["word_spacing_tested"],sr
+    assert sr["shift_px"]==[2,1],sr
+    print("PASS: genuine face/weight, signed fractional tracking and word gap, single-glyph positioning, wrap, ink, type before graphics")
 
 
 if __name__=="__main__":

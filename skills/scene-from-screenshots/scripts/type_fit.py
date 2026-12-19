@@ -4,8 +4,11 @@ from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
 import json
+from statistics import median
 from pathlib import Path
 import tempfile
+import io
+from time import perf_counter
 
 from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
@@ -18,9 +21,10 @@ MAX_GROUPS = 3
 MAX_MEMBERS = 12
 MAX_FONTS = 6
 MAX_VIEWS = 8
-MAX_SHAPES = 48
-FINALISTS = 18
+MAX_SHAPES = 72
+FINALISTS = 24
 RADIUS = 8
+ZERO = (None,0,0,None,0,0)
 
 
 @dataclass(frozen=True)
@@ -97,7 +101,7 @@ def expanded(manifest):
     return result
 
 
-JS_STATE = """paths => {
+JS_STATE = r"""([paths,facts]) => {
   const elements=[...document.querySelectorAll('[data-layer]')];
   const geometry=elements.map(n=>[n.dataset.layer,...['x','y','width','height'].map(k=>n.getBoundingClientRect()[k])]);
   const text=paths.map(path=>{
@@ -107,14 +111,46 @@ JS_STATE = """paths => {
     const rects=[...range.getClientRects()].filter(s=>s.width>0&&s.height>0);
     const lineCount=new Set(rects.map(k=>Math.round((k.top+k.bottom)/2))).size;
     const overflow=Math.max(0,...rects.flatMap(k=>[r.left-k.left,r.top-k.top,k.right-r.right,k.bottom-r.bottom]));
-    return [label.textContent,parseFloat(c.fontSize),parseFloat(c.lineHeight)||null,lineCount,overflow];
+    const raw=label.textContent;
+    let breaks=[];
+    const leaf=label.firstChild;
+    const multi=lineCount>1 && leaf?.nodeType===3 && leaf===label.lastChild;
+    if (multi) {
+      // Check word starts first. Expand to graphemes only when a word itself
+      // wraps (e.g. CJK). Compare break indices, not just number of lines.
+      const words=[...raw.matchAll(/\S+/gu)];
+      const line=(index,length)=>{
+        range.setStart(leaf,index); range.setEnd(leaf,index+length);
+        return [...range.getClientRects()].filter(r=>r.width>0)
+          .map(k=>Math.round((k.top+k.bottom)/2));
+      };
+      let previous;
+      for(const token of words) {
+        const rows=line(token.index,token[0].length);
+        if(new Set(rows).size>1) {
+          for(const {segment,index} of new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(token[0])) {
+            const row=line(token.index+index,segment.length)[0];
+            if(row===undefined) continue;
+            if(previous!==undefined && row!==previous) breaks.push(token.index+index);
+            previous=row;
+          }
+        } else if(rows.length) {
+          if(previous!==undefined && rows[0]!==previous) breaks.push(token.index);
+          previous=rows[0];
+        }
+      }
+    }
+    const tracking=facts?Math.max(...raw.split(/\r?\n/).map(line=>
+        [...new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(line)].filter(x=>x.segment.trim()).length)):0;
+    return [raw,parseFloat(c.fontSize),parseFloat(c.lineHeight)||null,lineCount,overflow,
+        parseFloat(c.letterSpacing)||0,parseFloat(c.wordSpacing)||0,breaks,tracking,facts&&/\S[ \t\u00a0]+\S/u.test(raw)];
   });
   return {geometry,text};
 }"""
 
 
 def variation(node, base, shape, dx=0, dy=0):
-    font, size, leading, align = shape
+    font, size, leading, align, tracking, word = shape
     result=dict(node)
     config=dict(node.get("typography") or {})
     if font:
@@ -123,6 +159,10 @@ def variation(node, base, shape, dx=0, dy=0):
         config["size"]=round(base[1]+size,2)
     if leading:
         config["leading"]=round((base[2] or 1.2*base[1])+leading,2)
+    if tracking:
+        config["tracking"]=round(base[5]+tracking,4)
+    if word:
+        config["word_spacing"]=round(base[6]+word,4)
     if dx:
         config["x"]=config.get("x",0)+dx
     if dy:
@@ -140,13 +180,16 @@ class View:
         self.scene=key.split("/",1)[0]
         self.reference=read_rgb(kit/proof["reference"])
         self.original=read_rgb(kit/proof["render"])
-        self.page,self.snap=stack.enter_context(
+        self.page,self._snap=stack.enter_context(
             scene_capture(chromium,kit,self.scene,self.reference))
+        self.full_captures=0
+        self.clipped_captures=0
+        self.font_cache={}
         require(hash_rgb(self.snap())==hash_rgb(self.original),f"Unstable typography baseline: {key}")
         self.paths=paths
         self.nodes=[nodes[self.scene,p] for p in paths]
         require(all(n["kind"] in {"text","button"} for n in self.nodes),"Typography only accepts live text or buttons")
-        self.base=self.page.evaluate(JS_STATE,paths)
+        self.base=self.page.evaluate(JS_STATE,[paths,True])
         self.wrap=wrap
         self.font_rejections=0
         self.layout_rejections=0
@@ -160,9 +203,31 @@ class View:
         self.hide()
         self.under=self.snap()
         self.reset()
+        selected=[box[1:] for box in self.base["geometry"] if box[0] in paths]
+        pad=RADIUS+4
+        x=max(0,int(min(b[0] for b in selected))-pad)
+        y=max(0,int(min(b[1] for b in selected))-pad)
+        r=min(self.reference.width,int(max(b[0]+b[2] for b in selected)+1)+pad)
+        b=min(self.reference.height,int(max(b[1]+b[3] for b in selected)+1)+pad)
+        require(r>x and b>y,"Typography group is outside the visible viewport")
+        self.clip=(x,y,r,b)
+        self.clip_under=self.under.crop(self.clip)
+        self.clip_before=self.original.crop(self.clip)
+        self.clip_ref=self.reference.crop(self.clip)
         delta=pixel_delta(self.original,self.reference)
         self.baseline_error=error(delta)
         self.baseline_changed=self.reference.width*self.reference.height-magnitude(delta).histogram()[0]
+
+    def snap(self):
+        self.full_captures+=1
+        return self._snap()
+
+    def clipped(self):
+        x,y,r,b=self.clip
+        self.clipped_captures+=1
+        data=self.page.screenshot(animations="disabled",
+                                  clip={"x":x,"y":y,"width":r-x,"height":b-y})
+        return Image.open(io.BytesIO(data)).convert("RGB")
 
     def write(self, markup):
         self.page.evaluate("""([paths,markup])=>paths.forEach((p,i)=>{
@@ -195,11 +260,11 @@ class View:
         return True
 
     def valid(self, *, template=False):
-        state=self.page.evaluate(JS_STATE,self.paths)
+        state=self.page.evaluate(JS_STATE,[self.paths,False])
         if state["geometry"]!=self.base["geometry"]:
             return False
         for was,now in zip(self.base["text"],state["text"]):
-            if was[0]!=now[0] or not now[3] or (not self.wrap and now[3]!=was[3]):
+            if was[0]!=now[0] or not now[3] or (not self.wrap and (now[3],now[7])!=(was[3],was[7])):
                 return False
             # A shape may overhang before its baseline offset is fitted.
             # Only fully verified candidates must meet the tight final box.
@@ -219,7 +284,8 @@ class View:
             return None
         try:
             self.write(markup)
-            if shape[0]:
+            font=shape[0]
+            if font and font not in self.font_cache:
                 self.page.evaluate("""async paths => {
                     await Promise.all(paths.map(p=>{
                         const n=document.querySelector('[data-layer="'+p+'"]'), c=getComputedStyle(n);
@@ -228,15 +294,16 @@ class View:
                     }));
                     await document.fonts.ready;
                 }""",self.paths)
-            if not self.face_ok(shape[0]):
+                self.font_cache[font]=self.face_ok(font)
+            if font and not self.font_cache[font]:
                 self.font_rejections+=1
                 return None
             if not self.valid(template=not verify):
                 self.layout_rejections+=1
                 return None
-            after=self.snap()
             if not verify:
-                return after
+                return self.clipped()
+            after=self.snap()
             delta=pixel_delta(after,self.reference)
             score=error(delta)
             count=self.reference.width*self.reference.height-magnitude(delta).histogram()[0]
@@ -253,7 +320,10 @@ class View:
                 pixels=(r-l)*(b-t)*3
                 region={"box":[l,t,r-l,b-t],
                         "before_rgb_mae":round(error(pixel_delta(self.original,self.reference).crop(box))/pixels,8),
-                        "after_rgb_mae":round(error(delta.crop(box))/pixels,8)}
+                        "after_rgb_mae":round(error(delta.crop(box))/pixels,8),
+                        "before_changed_pixels":(r-l)*(b-t)-magnitude(
+                            pixel_delta(self.original,self.reference).crop(box)).histogram()[0],
+                        "after_changed_pixels":(r-l)*(b-t)-magnitude(delta.crop(box)).histogram()[0]}
                 ink=ink_coverage(self.reference,self.original,after,self.under,box)
                 region["ink_weight"]=ink
                 if ink["status"]=="verified" and ink["after_error_ratio"] > ink["before_error_ratio"]:
@@ -268,8 +338,8 @@ class View:
 
 class Proxy:
     def __init__(self, view, image):
-        paint=magnitude(pixel_delta(image,view.under))
-        before=magnitude(pixel_delta(view.original,view.under)).getbbox()
+        paint=magnitude(pixel_delta(image,view.clip_under))
+        before=magnitude(pixel_delta(view.clip_before,view.clip_under)).getbbox()
         self.box=paint.getbbox()
         if not self.box or not before:
             raise ValueError("Typography template paints no attributable ink")
@@ -277,9 +347,9 @@ class Proxy:
         w,h=image.size
         self.roi=(max(0,min(left,before[0])-RADIUS),max(0,min(top,before[1])-RADIUS),
                   min(w,max(right,before[2])+RADIUS),min(h,max(bottom,before[3])+RADIUS))
-        self.under=view.under.crop(self.roi)
-        self.ref=view.reference.crop(self.roi)
-        self.baseline=error(pixel_delta(view.original.crop(self.roi),self.ref))
+        self.under=view.clip_under.crop(self.roi)
+        self.ref=view.clip_ref.crop(self.roi)
+        self.baseline=error(pixel_delta(view.clip_before.crop(self.roi),self.ref))
         self.text=image.crop(self.box)
         self.mask=paint.crop(self.box).point(lambda p:255 if p else 0)
 
@@ -305,10 +375,123 @@ def shift_options(proxies):
     return sorted(scores.values())[:3]
 
 
-def optimize(views, group):
+# The hint is limited to simple left-to-right runs. The general browser
+# search below works independently of these optional raster matches.
+JS_SPACING_GLYPHS = r"""paths => paths.map(path=>{
+  const n=document.querySelector('[data-layer="'+path+'"]');
+  const label=n.querySelector('[data-live-label]')||n;
+  const leaf=label.firstChild, raw=label.textContent;
+  if (getComputedStyle(n).direction!=='ltr' || leaf?.nodeType!==3 ||
+      leaf!==label.lastChild || !/^[\x20-\x7e’\n\r]+$/u.test(raw)) return null;
+  const words=[...raw.matchAll(/[A-Za-z0-9]+(?:['’][A-Za-z0-9]+)*/g)];
+  const first=words[0], next=words[1];
+  if (!first || first[0].length<3) return null;
+  const r=document.createRange(), start=first.index;
+  const bounds = index => {
+      if (!/[A-Za-z0-9]/.test(raw[index])) return null;
+      r.setStart(leaf,index); r.setEnd(leaf,index+1);
+      const q=r.getBoundingClientRect();
+      return [index-start,q.left,q.top,q.right,q.bottom];
+  };
+  return [bounds(start),bounds(start+1),bounds(start+first[0].length-1),
+          next && raw.slice(start+first[0].length,next.index)===' ' ? bounds(next.index) : null];
+})"""
+
+
+def quantize(value,axis):
+    step=.25 if axis==0 else .5
+    limit=1 if axis==0 else 2
+    return min(limit,max(-limit,round(value/step)*step))
+
+
+def spacing_guesses(view,track_ok,words_ok):
+    if not (track_ok or words_ok):
+        return []
+    glyphs=view.page.evaluate(JS_SPACING_GLYPHS,view.paths)
+    paint=magnitude(pixel_delta(view.original,view.under))
+    reference=magnitude(pixel_delta(view.reference,view.under))
+    w,h=paint.size
+    out=[]
+
+    def match(glyph,aim=None):
+        if not glyph:
+            return None
+        index,l,t,r,b=glyph
+        l,t,r,b=max(0,int(l)),max(0,int(t)),min(w,int(r+.999)),min(h,int(b+.999))
+        if r-l<3 or b-t<6:
+            return None
+        # Do not let a neighboring glyph at a Range boundary dominate a
+        # proposal. This interior signature is never used as final proof.
+        l+=1
+        r-=1
+        cropped=paint.crop((l,t,r,b))
+        ink=cropped.getbbox()
+        total=error(cropped)
+        if not ink or total<1000:
+            return None
+        l0,t0,r0,b0=ink
+        kernel=cropped.crop(ink)
+        shifted=lambda x,y:(l+l0+x,t+t0+y,l+r0+x,t+b0+y)
+        scores=[]
+        x0,y0=aim if aim else (0,0)
+        for x in range(x0-RADIUS,x0+RADIUS+1):
+            for y in range(y0-(1 if aim else RADIUS),y0+(1 if aim else RADIUS)+1):
+                box=shifted(x,y)
+                if box[0]<0 or box[1]<0 or box[2]>w or box[3]>h:
+                    continue
+                a=reference.crop(box)
+                scores.append((error(pixel_delta(kernel,a)),abs(x-x0)+abs(y-y0),x,y))
+        if not scores:
+            return None
+        loss,_,x,y=min(scores)
+        remote=[s[0] for s in scores if abs(s[2]-x)+abs(s[3]-y)>2]
+        if loss>.4*total or (remote and min(remote)-loss<.08*total):
+            return None
+        return index,x,y
+
+    for parts in glyphs:
+        if not parts:
+            continue
+        first,second,late,next_word=parts
+        initial=match(first)
+        if not initial:
+            continue
+        index,x,y=initial
+        # Probe the second letter first, and use further in-word ink to
+        # stabilize a fractional estimate. Never move individual glyphs.
+        same_line=lambda g:g and abs(g[2]-first[2])<2
+        within=[match(g,(x,y)) for g in (second,late) if same_line(g)]
+        drift=[(i-index,(a-x)/(i-index)) for i,a,_ in (v for v in within if v) if i>index]
+        if not drift:
+            continue
+        # The second glyph gives a quick check; the longest comparable run
+        # yields the least quantized estimate of fractional tracking.
+        tracking=max(drift)[1] if track_ok else 0
+        gap=match(next_word,(x,y)) if words_ok and same_line(next_word) else None
+        word=gap[1]-x-tracking*(gap[0]-index) if gap else 0
+        out.append((quantize(tracking,0),quantize(word,1)))
+        break  # One sufficiently isolated representative run per view.
+    return out
+
+
+def optimize(views, group, progress=lambda _:None):
+    started=perf_counter()
     seen=set()
     ranking=[]
     fallback_or_layout=0
+    verified_cache={}
+    first=None
+    metrics=[m for v in views.values() for m in v.base["text"]]
+    track_ok=all(m[8]>=5 for m in metrics)
+    words_ok=all(m[9] for m in metrics)
+    anchors=[]
+    for view in views.values():
+        guesses=spacing_guesses(view,track_ok,words_ok)
+        anchors.extend(guesses)
+
+    def cost(shape):
+        return abs(shape[1])+abs(shape[2])+abs(shape[4])+abs(shape[5])
+
     def probe(shape):
         nonlocal fallback_or_layout
         if shape in seen or len(seen)>=MAX_SHAPES:
@@ -326,52 +509,128 @@ def optimize(views, group):
                 fallback_or_layout+=1
                 return
         for gain,distance,dx,dy in shift_options(templates):
-            if shape!=(None,0,0,None) or dx or dy:
-                ranking.append((gain, distance+abs(shape[1])+abs(shape[2]), shape,dx,dy))
+            if shape!=ZERO or dx or dy:
+                ranking.append((gain, distance+cost(shape), shape,dx,dy))
 
-    for face in (None,*group.fonts):
-        for size in (0,-3,3,-1,1):
-            probe((face,size,0,None))
-    best=list(dict.fromkeys(x[2] for x in sorted(ranking,key=lambda x:(x[0],x[1],str(x[2]),x[3:]))))[:8]
-    for ds,dl in ((0,-2),(0,2),(-1,-2),(1,2),(-1,0),(1,0)):
-        for face,size,leading,align in best:
-            probe((face,size+ds,leading+dl,align))
-        if (ds,dl)==(0,-2):
-            for face,size,leading,align in best[:3]:
-                for candidate_alignment in group.alignments:
-                    probe((face,size,leading,candidate_alignment))
-    ordered=sorted(ranking,key=lambda x:(x[0],x[1],str(x[2]),x[3:]))
-    per_face={}
-    for candidate in ordered:
-        per_face.setdefault(candidate[2][0],candidate)
-    # A shift-only favorite must not consume every real-render slot before
-    # alternate physical weights have actually been compared.
-    anchors=[x for x in ordered if x[2]==(None,0,0,None)][:3]
-    primary=ordered[:FINALISTS-len(per_face)-len(anchors)]
-    finalists=list(dict.fromkeys(primary+anchors+list(per_face.values())+ordered))[:FINALISTS]
-    verified=[]
-    for _,_,shape,dx,dy in finalists:
+    def rank(row):
+        return row[0],row[1],str(row[2]),row[3:]
+
+    def verify(candidate):
+        nonlocal first
+        _,_,shape,dx,dy=candidate
+        key=(shape,dx,dy)
+        if key in verified_cache:
+            return verified_cache[key]
         values={}
-        for key,view in views.items():
+        for name,view in views.items():
             score=view.candidate(shape,dx,dy,verify=True)
             if score is None:
                 break
-            values[key]=score
+            values[name]=score
+        answer=None
         if len(values)==len(views) and sum(x[0] for x in values.values())<0:
-            verified.append((sum(x[0] for x in values.values()),sum(x[1] for x in values.values()),
-                             shape,dx,dy,{key:x[2] for key,x in values.items()},
-                             {key:x[3] for key,x in values.items()}))
-    verified.sort(key=lambda x:(x[0],x[1],abs(x[2][1])+abs(x[2][2])+abs(x[3])+abs(x[4]),
-                                x[2][0] is not None,str(x[2]),x[3:5]))
+            answer=(sum(x[0] for x in values.values()),sum(x[1] for x in values.values()),
+                    shape,dx,dy,{name:x[2] for name,x in values.items()},
+                    {name:x[3] for name,x in values.items()})
+            if first is None:
+                first={"seconds":round(perf_counter()-started,3),"shift_px":[dx,dy],
+                       "tracking_delta_px":shape[4],"word_spacing_delta_px":shape[5],
+                       "status":"browser verified only; not an accepted kit"}
+                progress(first)
+        verified_cache[key]=answer
+        return answer
+
+    probe(ZERO)
+    early=min(ranking,key=rank) if ranking else None
+    if early:
+        verify(early)
+
+    for face in (None,*group.fonts):
+        for size in (0,-3,3,-1,1):
+            probe((face,size,0,None,0,0))
+    if track_ok:
+        for delta in (-.5,.5,-.25,.25):
+            probe((*ZERO[:4],delta,0))
+    if words_ok:
+        for delta in (-1,1,-.5,.5):
+            probe((*ZERO[:4],0,delta))
+    if track_ok and words_ok:
+        for a,b in ((-.25,-1),(-.25,1),(.25,-1),(.25,1),(-.5,-1),(-.5,1),(.5,-1),(.5,1)):
+            probe((*ZERO[:4],a,b))
+    # In each view the first stable glyph anchors the raster; later residuals
+    # can seed tracking/gap together. A shape never wins on those hints alone.
+    if anchors:
+        tracking,word=(quantize(median([a[i] for a in anchors]), i) for i in range(2))
+        probe((*ZERO[:4],tracking if track_ok else 0,word if words_ok else 0))
+    best=list(dict.fromkeys(x[2] for x in sorted(ranking,key=rank)))[:6]
+    for face,size,leading,align,track,word in best[:3]:
+        for delta in (-.25,.25) if track_ok else ():
+            probe((face,size,leading,align,quantize(track+delta,0),word))
+        for delta in (-.5,.5) if words_ok else ():
+            probe((face,size,leading,align,track,quantize(word+delta,1)))
+        for candidate_alignment in group.alignments:
+            probe((face,size,leading,candidate_alignment,track,word))
+    for ds,dl in ((0,-2),(0,2),(-1,-2),(1,2),(-1,0),(1,0)):
+        for face,size,leading,align,track,word in best:
+            probe((face,size+ds,leading+dl,align,track,word))
+
+    ordered=sorted(ranking,key=rank)
+    per_face={}
+    for candidate in ordered:
+        per_face.setdefault(candidate[2][0],candidate)
+    left=[x for x in ordered if x[2]==ZERO][:3]
+    for selector in (lambda s:s[4] and not s[5], lambda s:s[5] and not s[4], lambda s:s[4] and s[5]):
+        candidate=next((x for x in ordered if selector(x[2])),None)
+        if candidate:
+            left.append(candidate)
+    reserved=list(dict.fromkeys(left+list(per_face.values())))
+    primary=ordered[:FINALISTS-len(reserved)]
+    finalists=list(dict.fromkeys(([early] if early else [])+primary+reserved+ordered))[:FINALISTS-4]
+    verified=[answer for candidate in finalists if (answer:=verify(candidate))]
+
+    def final_rank(x):
+        return x[0],x[1],cost(x[2])+abs(x[3])+abs(x[4]),x[2][0] is not None,str(x[2]),x[3:5]
+
+    if finalists:
+        best_verified=min(verified,key=final_rank) if verified else None
+        if not best_verified or any(v and v["after_changed_pixels"] for v in best_verified[6].values()):
+            shape,xx,yy=best_verified[2:5] if best_verified else ordered[0][2:]
+            res=[]
+            # Repaint nearby subpixel positions cheaply. Whole-frame proof
+            # remains reserved for the few best, including fractional axes.
+            for ox,oy in ((-.5,0),(.5,0),(0,-.5),(0,.5),(-.25,0),(.25,0),(0,-.25),(0,.25),
+                          (-.5,-.5),(-.5,.5),(.5,-.5),(.5,.5)):
+                x,y=xx+ox,yy+oy
+                if max(abs(x),abs(y))>RADIUS:
+                    continue
+                proposals=[(v,v.candidate(shape,x,y)) for v in views.values()]
+                if any(im is None for v,im in proposals):
+                    continue
+                gain=0
+                try:
+                    gain=sum(Proxy(v,im).score(0,0) for v,im in proposals)
+                except ValueError:
+                    continue
+                res.append((gain,abs(x)+abs(y),shape,x,y))
+            fine=sorted(res,key=rank)[:4]
+            finalists.extend(fine)
+            verified.extend(answer for candidate in fine if (answer:=verify(candidate)))
+    verified.sort(key=final_rank)
     return verified,{"browser_shapes":len(seen),"browser_finalists":len(finalists),
                      "tested_font_ids":sorted({shape[0] for shape in seen if shape[0]}),
                      "rejected_font_or_shape":fallback_or_layout,
                      "font_fallback_rejections":sum(v.font_rejections for v in views.values()),
                      "invalid_layout_rejections":sum(v.layout_rejections for v in views.values()),
-                     "ink_weight_rejections":sum(v.ink_rejections for v in views.values())}
+                     "ink_weight_rejections":sum(v.ink_rejections for v in views.values()),
+                     "spacing_hypotheses_from_glyphs":len(anchors),
+                     "tracking_tested":track_ok,"word_spacing_tested":words_ok,
+                     "clipped_captures":sum(v.clipped_captures for v in views.values()),
+                     "full_captures":sum(v.full_captures for v in views.values()),
+                     "font_coverage_checks":sum(len(v.font_cache) for v in views.values()),
+                     "first_verified_seconds":None if first is None else first["seconds"],
+                     "search_seconds":round(perf_counter()-started,3)}
 
-
-def search(base, proof, group, browser, renderer):
+def search(base, proof, group, browser, renderer, progress):
     manifest=read_json(base/"manifest.json")
     nodes=expanded(manifest)
     by_scene={}
@@ -383,7 +642,7 @@ def search(base, proof, group, browser, renderer):
     with sync_playwright() as pw,pw.chromium.launch(executable_path=browser) as chromium,ExitStack() as stack:
         views={k:View(stack,chromium,base,v,k,by_scene[k.split("/",1)[0]],nodes,
                       renderer(manifest,base),group.allow_wrap) for k,v in affected}
-        result,stats=optimize(views,group)
+        result,stats=optimize(views,group,progress)
         metrics={}
         for key,view in views.items():
             if key.endswith("/native"):
@@ -455,8 +714,11 @@ def run_type_trial(spec,session,browser,*,renderer,**services):
                if k.split("/",1)[0] in {s for s,p in group.members}):
             entry["reason"]="Already exact"
             continue
+        def progress(candidate):
+            entry["early_incumbent"]=candidate
+            save_state(session,state)
         try:
-            candidates,stats,nodes,metrics=search(base,previous,group,browser,renderer)
+            candidates,stats,nodes,metrics=search(base,previous,group,browser,renderer,progress)
         except ValueError as exc:
             entry["reason"]=str(exc)
             continue
@@ -464,35 +726,41 @@ def run_type_trial(spec,session,browser,*,renderer,**services):
         if not candidates:
             entry["reason"]="No safe typography gain in the bounded search"
             continue
-        _,_,shape,dx,dy,hashes,regions=candidates[0]
-        updated=apply(data,group,nodes,metrics,shape,dx,dy)
-        font,size,leading,align=shape
-        entry.update(face=font,weight=data["fonts"][font].get("weight",400) if font else None,
-                     size_delta_px=size,leading_delta_px=leading,shift_px=[dx,dy],alignment=align,
-                     target_regions=regions)
-        with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",prefix="type-fit-",suffix=".json",
-                                         dir=spec.parent,delete=False) as file:
-            output=Path(file.name)
-            json.dump(updated,file,ensure_ascii=False,indent=2)
-            file.write("\n")
-        keep=False
-        try:
-            state=run_trial(output,session,browser,**services,verify=lambda k,p:
-                            verify_rebuild(previous,base,p,k,group,hashes))
-            review=state["attempts"][-1]
-            entry["decision"]=review["decision"]
-            keep=entry["decision"]=="accepted"
+        for _,_,shape,dx,dy,hashes,regions in candidates[:2]:
+            if not state["remaining"]:
+                break
+            updated=apply(data,group,nodes,metrics,shape,dx,dy)
+            font,size,leading,align,tracking,word=shape
+            entry.update(face=font,weight=data["fonts"][font].get("weight",400) if font else None,
+                         size_delta_px=size,leading_delta_px=leading,shift_px=[dx,dy],alignment=align,
+                         tracking_delta_px=tracking,word_spacing_delta_px=word,
+                         target_regions=regions)
+            with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",prefix="type-fit-",suffix=".json",
+                                             dir=spec.parent,delete=False) as file:
+                output=Path(file.name)
+                json.dump(updated,file,ensure_ascii=False,indent=2)
+                file.write("\n")
+            keep=False
+            try:
+                state=run_trial(output,session,browser,**services,verify=lambda k,p:
+                                verify_rebuild(previous,base,p,k,group,hashes))
+                review=state["attempts"][-1]
+                entry["decision"]=review["decision"]
+                keep=entry["decision"]=="accepted"
+                if keep:
+                    data=updated
+                    result.update(accepted_spec=output.name,decision="improved")
+                    entry["unrelated_changed_pixels"]=0
+                else:
+                    entry["reason"]=review["reason"]
+            finally:
+                if not keep:
+                    output.unlink(missing_ok=True)
+            state["type_fit"]=result
+            save_state(session,state)
             if keep:
-                data=updated
-                result.update(accepted_spec=output.name,decision="improved")
-                entry["unrelated_changed_pixels"]=0
-            else:
-                entry["reason"]=review["reason"]
-        finally:
-            if not keep:
-                output.unlink(missing_ok=True)
-        state["type_fit"]=result
-        save_state(session,state)
+                entry.pop("reason",None)
+                break
     result["reason"]=("No typography groups declared" if not groups else
                       None if result["decision"]=="improved" else "No candidate met the typography gate")
     result["baseline"]={k:v["rgb_mae"] for k,v in state["attempts"][0]["reference_views"].items()}

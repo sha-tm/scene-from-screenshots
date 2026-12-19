@@ -222,15 +222,26 @@ Declare `type_groups` alongside the scenes:
 ```
 
 Members are authored live text or buttons in fixed reference views. Typeface
-and offsets are shared per group; size/leading changes are deltas applied to
-each member's existing CSS so intended size differences remain. Use
-`allow_wrap: true` only if a different wrap is acceptable, without clipping.
+and offsets are shared per group; size/leading, `letter-spacing` (tracking) and
+`word-spacing` changes start from each member’s own browser-computed CSS
+pixels, including fractional input. The fitter keeps these separate. Group
+only blocks intended to share corrections. Too-short strings are
+inconclusive for tracking, and labels without interword spaces skip word
+spacing. Use `allow_wrap: true` only if different break positions are
+acceptable, without clipping.
 Words, semantics, outer boxes and unrelated paint stay locked. A browser
 font coverage check rejects any face rendered using fallback glyphs.
 
-A bounded search tests face and size templates in Chromium, uses masked
-glyph placement to propose coupled x/y offsets, and rescores finalists in all
-affected browser views. On confidently flat backgrounds, measured stroke
+A bounded search tests face, size and fractional spacing in clipped Chromium
+paint templates. When the signal is clear, the first visible glyph anchors a
+comparison with the second and later glyphs; after within-word drift, a
+separate next-word residual can suggest word spacing. Those are proposals,
+not independent glyph transforms or evidence that a font file was identified.
+The fallback searches the full text even if glyph matching is inconclusive.
+Reused font-coverage checks and small placement templates keep the search
+bounded; finalists are scored again in every full Chromium view. An early
+incumbent in `trial.json` is browser-verified, not yet the accepted offline
+kit. On confidently flat backgrounds, measured stroke
 coverage must not worsen, even if a thinner render lowers RGB error. When
 source ink cannot be isolated, weight is marked unverified rather than
 claimed as a match. The accepted spec and offline demo must independently

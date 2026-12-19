@@ -316,7 +316,7 @@ class SceneHTML:
                 typography=n.get("typography")
                 tx=ty=0
                 if typography is not None:
-                    require(isinstance(typography,dict) and set(typography) <= {"size","leading","x","y","align"},
+                    require(isinstance(typography,dict) and set(typography) <= {"size","leading","x","y","align","tracking","word_spacing"},
                             "Invalid live typography properties")
                     style.append("font-synthesis:none")
                     for key,prop in (("size","font-size"),("leading","line-height")):
@@ -325,13 +325,19 @@ class SceneHTML:
                             require(type(value) in {int,float} and 1 <= value <= 300,
                                     "Invalid live typography size or line height")
                             style.append(f"{prop}:{value}px")
+                    for key,prop in (("tracking","letter-spacing"),("word_spacing","word-spacing")):
+                        if key in typography:
+                            value=typography[key]
+                            require(type(value) in {int,float} and -48 <= value <= 48,
+                                    "Invalid live typography spacing in CSS pixels")
+                            style.append(f"{prop}:{value}px")
                     if "align" in typography:
                         align=typography["align"]
                         require(align in {"left","center","right"},"Invalid live typography alignment")
                         justify={"left":"flex-start","center":"center","right":"flex-end"}[align]
                         style.extend((f"text-align:{align}",f"justify-content:{justify}"))
                     tx,ty=typography.get("x",0),typography.get("y",0)
-                    require(type(tx) is int and type(ty) is int and max(abs(tx),abs(ty))<=24,
+                    require(type(tx) in {int,float} and type(ty) in {int,float} and abs(tx)<=24 and abs(ty)<=24,
                             "Invalid live typography offset")
                 content = esc(n["text"])
                 reserve=n.get("visual_space")
