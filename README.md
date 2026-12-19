@@ -47,7 +47,9 @@ Pass `--auto-fit` to try up to three deterministic alignment improvements after
 the baseline, with the original spec untouched. For declared repeated components, use
 `KIT trial project/scene.json output/shared --shared-fit` instead. It fits shared
 size, spacing and text placement with independent fixed-scene anchors; it
-keeps only verified gains and never rewrites the input spec.
+keeps only verified gains and never rewrites the input spec. For stalled labels and
+unexplained nearby spacing, `KIT trial SPEC SESSION --graphic-fit` can recover
+isolated graphics while retaining editable words and verified offline delivery.
 
 Open the output's **`index.html`** in Chromium, or serve the folder with
 `python -m http.server --directory output/kit --bind 127.0.0.1`. Its interactive

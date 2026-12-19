@@ -172,3 +172,29 @@ this feature searches deltas, not an absolute common size. Add a top-level
   spec and per-group decisions) and `accepted` (verified offline demo/kit).
   No safe gain is a legitimate result: the baseline is retained. The demo
   opens both views at 390px (fixed scenes scale, not reflow).
+
+## Graphics near live text
+
+If a text or inset pass stalls, ask whether the screenshot shows a separate
+graphic rather than another character. Run `KIT trial SPEC NEW_SESSION
+--graphic-fit` on the accepted draft. The fitter looks near live labels in
+fixed reference views, isolates compact, bounded foreground evidence and
+infers transparent edges against a clear local backdrop. Nearby words stay
+live and buttons keep their names and click targets. The same logical slot
+shares one asset ID across scenes; repeat crops deduplicate and differences
+stay as variants. It does not need the original page, its fonts, or its code.
+
+For ambiguity, an optional top-level `graphic_hints` entry can specify
+`scene`, `layer`, `side`, a small native `region: [x,y,w,h]`, and an `asset`
+name. An added `placeholder` must be a single symbol separated from live
+words. Optional `text` must agree with the words that stay live. A standalone
+noninteractive symbol takes an informative `alt`; paired decorative art has
+empty alt. A hint narrows the search, not its evidence or regression checks.
+
+The trial records native reference metrics, accepted separate PNGs and any
+unresolved candidates. Reject rectangular backdrop copies, clipped or dirty
+edges, and any change to unrelated pixels. Chromium must show no regression
+in any reference view and the offline review must open. A no-op is expected
+where true text, touching ink, shadow, texture or an unclear backdrop makes
+a reusable matte unreliable. The pass does not classify all possible text
+and art or infer invisible pixels.

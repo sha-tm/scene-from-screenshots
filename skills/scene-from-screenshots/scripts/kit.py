@@ -314,6 +314,18 @@ class SceneHTML:
                     style += [f"font-family:kit-{font},sans-serif;font-weight:{self.fonts[font]['weight']}"]
                     attrs += [f'data-font="kit-{font}"']
                 content = esc(n["text"])
+                if n.get("visual_space"):
+                    reserve = n["visual_space"]
+                    width = reserve.get("width")
+                    side = reserve.get("side")
+                    require(type(width) in {int,float} and 0 < width <= 96 and side in {"left","right"},
+                            "Invalid visual spacer for live text")
+                    spacer = '<span aria-hidden="true" style="display:inline-block;width:' + str(width) + 'px"></span>'
+                    shift = reserve.get("shift",0)
+                    require(type(shift) is int and abs(shift) <= 24, "Invalid visual label alignment")
+                    offset = f' style="position:relative;left:{shift}px"' if shift else ""
+                    label = f'<span data-live-label{offset}>{content}</span>'
+                    content = '<span>' + (spacer+label if side == "left" else label+spacer) + '</span>'
             else:
                 require(kind in {"group", "slice"} and (kind == "slice" or "asset" not in n),
                         f"Unsupported layer: {kind}")
@@ -562,6 +574,7 @@ def main():
     mode = t.add_mutually_exclusive_group()
     mode.add_argument("--auto-fit", action="store_true", help="Run bounded automatic geometry passes")
     mode.add_argument("--shared-fit", action="store_true", help="Fit declared shared component geometry")
+    mode.add_argument("--graphic-fit", action="store_true", help="Recover isolated screenshot graphics near editable labels")
     args = parser.parse_args()
     os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(Path(sys.prefix) / ".browsers"))
     browser = str(Path(args.browser).resolve()) if args.browser else None
@@ -605,6 +618,9 @@ def main():
         elif args.shared_fit:
             from shared_trial import run_shared_trial
             state = run_shared_trial(spec, session, browser, **services)
+        elif args.graphic_fit:
+            from graphic_fit import run_graphic_trial
+            state = run_graphic_trial(spec, session, browser, **services)
         else:
             state = run_trial(spec, session, browser, **services)
         print(json.dumps(state, ensure_ascii=False, indent=2))
