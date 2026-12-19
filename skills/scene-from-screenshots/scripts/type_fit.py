@@ -150,17 +150,23 @@ JS_STATE = r"""([paths,facts]) => {
 }"""
 
 
-def same_layout(before, after, allow_wrap, template=False):
+def same_layout(before, after, allow_wrap, template=False, range_guard=True):
     if after["geometry"]!=before["geometry"]:
         return False
     for was,now in zip(before["text"],after["text"]):
         if was[0]!=now[0] or not now[3] or (not allow_wrap and (now[3],now[7])!=(was[3],was[7])):
             return False
         # A shape may overhang before its baseline offset is fitted.
-        if now[4]>max(2,was[4]+.01)+(RADIUS if template else 0):
+        if range_guard and now[4]>max(2,was[4]+.01)+(RADIUS if template else 0):
             return False
     return True
 
+
+def ink_inside(after,hidden,state,path):
+    box=next(b[1:] for b in state["geometry"] if b[0]==path)
+    x,y,w,h=box
+    ink=magnitude(pixel_delta(after,hidden)).getbbox()
+    return ink and (ink[0]>=x and ink[1]>=y and ink[2]<=x+w and ink[3]<=y+h)
 
 def checked_region(reference, original, fitted, hidden, hidden_after):
     require(not collateral(original,fitted,hidden,hidden_after),
@@ -301,6 +307,44 @@ class View:
         state=self.page.evaluate(JS_STATE,[self.paths,False])
         return same_layout(self.base,state,self.wrap,template)
 
+    def clipping_guard(self, after, required=False):
+        if len(self.paths)!=1:
+            return not required,False
+        state=self.page.evaluate(JS_STATE,[self.paths,False])
+        path=self.paths[0]
+        _,x,y,w,h=next(b for b in state["geometry"] if b[0]==path)
+        away=min(x,y,after.width-x-w,after.height-y-h)>=8
+        styles=self.page.evaluate("""([path,away,force])=>{
+            const target=document.querySelector('[data-layer="'+path+'"]');
+            const descendants=[...target.querySelectorAll('[data-live-label]')];
+            const nodes=[...descendants,target];
+            for(let p=target.parentElement;p;p=p.parentElement)nodes.push(p);
+            const hasClip=n=>{
+                const c=getComputedStyle(n);
+                if(c.clipPath!=='none'||c.maskImage!=='none'||c.clip!=='auto'||
+                   /paint|strict|content/.test(c.contain))return true;
+                const isScene=n.matches('.scene.fixed')||n===document.documentElement||n===document.body;
+                return !(away&&isScene) && (c.overflowX!=='visible'||c.overflowY!=='visible');
+            };
+            if(!force&&!nodes.some(hasClip))return null;
+            window.__unclipProbe=nodes.map(n=>[n,n.getAttribute('style')]);
+            for(const n of nodes)
+                for(const [prop,val] of [['overflow','visible'],['clip','auto'],['clip-path','none'],
+                    ['mask-image','none'],['-webkit-mask-image','none'],['contain','none']])
+                    n.style.setProperty(prop,val,'important');
+            return true;
+        }""",[path,away,required])
+        if styles is None:
+            return True,False
+        try:
+            if not away or state!=self.page.evaluate(JS_STATE,[self.paths,False]):
+                return False,True
+            return hash_rgb(after)==hash_rgb(self.snap()),True
+        finally:
+            self.page.evaluate("""()=>{for(const [n,s] of window.__unclipProbe)
+                if(s===null)n.removeAttribute('style');else n.setAttribute('style',s);
+                delete window.__unclipProbe}""")
+
     def paint_guesses(self, image):
         result={}
         for path,x,y,w,h in self.base["geometry"]:
@@ -341,9 +385,13 @@ class View:
             if font and not self.font_cache[font]:
                 self.font_rejections+=1
                 return None
-            if not self.valid(template=not verify):
-                self.layout_rejections+=1
-                return None
+            safe=self.valid(template=not verify)
+            if not safe:
+                state=self.page.evaluate(JS_STATE,[self.paths,False])
+                if not (len(self.paths)==1 and same_layout(
+                        self.base,state,self.wrap,range_guard=False)):
+                    self.layout_rejections+=1
+                    return None
             if not verify:
                 return self.clipped()
             after=self.snap()
@@ -352,12 +400,21 @@ class View:
             count=self.reference.width*self.reference.height-magnitude(delta).histogram()[0]
             if score>self.baseline_error or count>self.baseline_changed:
                 return None
+            clipping_ok,guarded=self.clipping_guard(after,required=not safe)
+            if not clipping_ok:
+                self.layout_rejections+=1
+                return None
             self.hide()
             hidden=self.snap()
+            if not safe and not ink_inside(after,hidden,state,self.paths[0]):
+                self.layout_rejections+=1
+                return None
             try:
                 region=checked_region(self.reference,self.original,after,self.under,hidden)
             except ValueError:
                 return None
+            if guarded and region is not None:
+                region["requires_fresh_clipping_check"]=True
             if weight_regresses(region):
                 self.ink_rejections+=1
                 # A small raster delta can occur when Blink repaints an
@@ -780,7 +837,8 @@ def verify_rebuild(previous, old_kit, candidate, new_kit, group, accepted, regio
         if actual!=expected:
             require(key in accepted,f"Typography changed an unapproved capture: {key}")
             recheck.append(key)
-        elif (regions.get(key) or {}).get("requires_fresh_ink_check"):
+        elif any((regions.get(key) or {}).get(name) for name in
+                 ("requires_fresh_ink_check","requires_fresh_clipping_check")):
             recheck.append(key)
     if not recheck:
         return
@@ -794,12 +852,20 @@ def verify_rebuild(previous, old_kit, candidate, new_kit, group, accepted, regio
                    renderer(original,old_kit),group.allow_wrap)
             b=View(stack,chromium,new_kit,candidate["views"][key],key,paths,new_nodes,
                    renderer(new,new_kit),group.allow_wrap)
-            require(same_layout(a.base,b.base,group.allow_wrap),
-                    f"Typography rebuild changed geometry or line breaks in {key}")
+            nominal_ok=same_layout(a.base,b.base,group.allow_wrap)
+            layout_ok=nominal_ok
+            if not layout_ok and len(paths)==1:
+                layout_ok=(same_layout(a.base,b.base,group.allow_wrap,range_guard=False)
+                           and ink_inside(b.original,b.under,b.base,paths[0]))
+            require(layout_ok,f"Typography rebuild changed geometry, wraps or painted bounds in {key}")
+            clipping_ok,guarded=b.clipping_guard(b.original,required=not nominal_ok)
+            require(clipping_ok,f"Typography rebuild clipped browser-painted ink in {key}")
             result=checked_region(a.reference,a.original,b.original,a.under,b.under)
             require(not weight_regresses(result),f"Rebuilt stroke weight regressed in {key}")
             if result is not None:
                 result["verified_on_fresh_render"]=True
+                if guarded:
+                    result["unclipped_paint_verified"]=True
             regions[key]=result
 
 def run_type_trial(spec,session,browser,*,renderer,**services):

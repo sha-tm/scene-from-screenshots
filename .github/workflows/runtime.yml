@@ -38,6 +38,8 @@ jobs:
         run: .venv/bin/python tests/type_fit.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
       - name: Test calibrated text paint and phase through installed CLI
         run: .venv/bin/python tests/type_paint.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
+      - name: Test unclipped browser text and invisible ascenders
+        run: .venv/bin/python tests/type_clip.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
       - uses: actions/upload-artifact@v4
         with:
           name: example-scene-kit-${{ matrix.os }}
