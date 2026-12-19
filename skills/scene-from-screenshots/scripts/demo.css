@@ -1,0 +1,27 @@
+* { box-sizing: border-box }
+:root { color-scheme: dark; font-family: system-ui, sans-serif; background: #10141c; color: #eef4fa }
+body { margin: 0; padding: clamp(12px, 3vw, 36px); max-width: 1440px; margin-inline: auto }
+header { padding: clamp(12px, 3vw, 32px) 0 }
+h1 { margin: .25em 0; font-size: clamp(28px, 5vw, 52px); line-height: 1.05 }
+h2 { margin: 0 0 .65em; font-size: 1.3rem }
+p, li { color: #b7c8dd }
+a { color: #9adecb }
+nav, .controls, .cards { display: flex; flex-wrap: wrap; gap: .75rem; align-items: start }
+.panel { background: #1a2331; border: 1px solid #334056; border-radius: 12px; padding: clamp(12px, 2vw, 24px); margin-block: 0 1rem; min-width: 0 }
+.eyebrow { color: #9adecb; letter-spacing: .12em; font-size: .75rem; font-weight: 700 }
+label { display: inline-flex; gap: .35rem; align-items: center; flex-wrap: wrap; max-width: 100%; font-size: .9rem }
+[hidden] { display: none !important }
+button, select, input:not([type=checkbox]) { font: inherit; max-width: 100%; color: inherit; background: #10141c; border: 1px solid #637790; border-radius: 5px; padding: .35rem .5rem }
+option { color: #eef4fa; background: #10141c }
+#layers { max-width: min(300px, 75vw) }
+#preview { margin-top: .9rem; overflow: hidden; min-height: 32px; border-radius: 8px; position: relative }
+iframe { display: block; border: 0; transform-origin: top left }
+.swatch, #preview { background-color: #b3bac0; background-image: conic-gradient(#e1e4e6 25%, #b3bac0 0 50%, #e1e4e6 0 75%, #b3bac0 0); background-size: 20px 20px }
+[data-matte="black"], [data-matte="black"] .swatch { background: #000 !important }
+[data-matte="white"], [data-matte="white"] .swatch { background: #fff !important }
+.card { padding: .6rem; border: 1px solid #334056; border-radius: 8px; flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere }
+.card img { display: block; width: 100%; height: auto; margin-block: .4rem; border-radius: 4px }
+.swatch img { height: 110px; object-fit: contain; margin: 0 }
+.card p { font-size: .85rem }
+
+.asset-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin-top: .55rem }

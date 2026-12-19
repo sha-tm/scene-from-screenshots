@@ -1,0 +1,94 @@
+# Runtime input (version 1)
+
+Use the installer and command prefix in the repo README. Installed as a
+standalone skill, run `python3 scripts/install.py` from its folder. Build from
+a project directory with a JSON spec, local screenshot references and any
+derived art/fonts. No network or original web page is needed for a build.
+Paths in the spec are relative to the spec file; they cannot escape that folder.
+
+```json
+{
+  "version": 1,
+  "title": "Weekly rewards",
+  "assets": {
+    "badge": {
+      "role": "icon",
+      "notes": "Visible edge only; unseen pixels are inferred.",
+      "variants": {
+        "gold": {"file":"desktop.png","crop":[52,33,40,40],"polygon":[[20,0],[40,20],[20,40],[0,20]]},
+        "silver": {"file":"assets/silver.png"}
+      }
+    }
+  },
+  "fonts": {"label":{"file":"fonts/label.woff2","license":"fonts/OFL.txt","weight":600}},
+  "css": "theme.css",
+  "notes": ["The backdrop behind the panel is reconstructed."],
+  "components": {
+    "reward": {
+      "slots": {"label":"Claim","badge":"gold"},
+      "class": "reward",
+      "nodes": [
+        {"id":"badge","kind":"art","asset":"badge","variant":"$badge","alt":"","box":[8,8,40,40]},
+        {"id":"label","kind":"text","text":"$label","font":"label","box":[56,12,120,32]}
+      ]
+    }
+  },
+  "scenes": [{
+    "id":"home","title":"Home","size":[800,480],"reference":"desktop.png",
+    "layout":"responsive","registration":{"dx":0,"dy":0,"scale":1,"crop":[0,0,800,480]},
+    "views":[{"id":"mobile","size":[390,640],"file":"mobile.png"}],
+    "nodes":[{"id":"reward","role":"ui","component":"reward","slots":{"label":"Claim reward"}}]
+  }]
+}
+```
+
+- Assets are PNG/JPEG/WebP; output is lossless PNG with source alpha preserved.
+  Crop boxes are integer `[x,y,width,height]`; optional polygons use crop-local
+  coordinates and produce antialiased alpha. Pre-author tricky mattes or hidden
+  fills as images; crop+polygon does not remove all background color from edges.
+  Don't use a reference copy or tiles that collectively flatten the scene.
+- Nodes paint in listed order; nested nodes paint within their group. IDs are
+  lowercase kebab case with unique siblings. Fixed boxes use local CSS pixels;
+  omit boxes for responsive flow and use `class` plus optional local `theme.css`.
+  That file travels unchanged, so use solid fills or gradients there and bind
+  image resources via nodes. Non-native widths without references are layout
+  checks, not similarity results. Use `layout:"fixed"` for real fixed stages.
+- Kinds: `group` (default), `art`, `slice`, `text`, `button`. Groups and slices
+  can contain children. Nodes may specify `fill` (six-digit hex), `clip`,
+  and a semantic `role`. Mark a UI-only group `role:"ui"` to hide it and its
+  descendants in UI-off mode. A button is semantic HTML, not invented product logic.
+- Slices use native CSS border-image with `insets:[top,right,bottom,left]` and
+  optional `fill_center:true`. A 3-slice horizontal bar uses zero top/bottom
+  insets; use 9-slice when both axes need protected borders and corners.
+- Components bind one reusable definition to per-instance `slots`; a value
+  beginning with `$` refers to a slot. Slots can supply text, asset IDs or
+  variant IDs, including nested component bindings. Keep the same asset ID
+  on every shared appearance. Use role and notes to distinguish art that is
+  reused, reconstructed, or intentionally local. Registration metadata is
+  recorded; place layers in reference pixels or align them before authoring.
+- Font IDs declare WOFF/WOFF2 plus a license and exact weight. Local WOFF files
+  are exported separately. Chromium checks declared face loading and actual
+  glyph fallback for the rendered text, not every possible future edit.
+- The demo displays the live assembly separately from proof snapshots.
+  `proof.json` records Chromium version, DPR1, RGB MAE, exact changed pixels
+  and percent, and the count with any channel delta above 24. A baseline
+  rejects changed reference pixels, capture settings or worsened measurements
+  per matched view. It is not a substitute for checking cutout quality,
+  reusability or whether a resize still looks right.
+
+## Self-review
+
+1. On a clean install run `doctor`, then build to a fresh folder.
+2. Open the demo. Test desktop and 390px. Isolate cutouts on black/white,
+   toggle UI, replay in paint order, edit live text, and swap a shared asset.
+   Check its small/scaled/nested copies and unrelated labels; reset.
+3. Compare original, rebuild, and diff. Iterate with `--baseline` against
+   locked captures. Describe any reference-vs-clean-art tradeoff explicitly.
+4. Open the delivered demo from the actual output location and verify asset
+   downloads. Share it with the requester alongside the files, not a metrics
+   report alone.
+
+Repo regression test: run `python tests/smoke.py --browser /path/to/chromium`
+from the repo using the installed Python, or omit `--browser` with the
+installer's pinned browser. Generates a synthetic fixture unless `--keep DIR`
+is passed to retain the sample kit for inspection.

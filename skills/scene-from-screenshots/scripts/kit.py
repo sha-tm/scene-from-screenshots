@@ -1,0 +1,542 @@
+"""Build and review an offline web resource kit from a local scene specification."""
+import argparse
+import base64
+import hashlib
+from collections import Counter
+import html
+import json
+import mimetypes
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import tempfile
+import zipfile
+
+from PIL import Image, ImageChops, ImageDraw
+
+HERE = Path(__file__).resolve().parent
+ID = re.compile(r"[a-z][a-z0-9-]*\Z")
+COLOR = re.compile(r"#[\da-fA-F]{6}\Z")
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def ident(value):
+    require(isinstance(value, str) and ID.fullmatch(value), f"Invalid ID: {value!r}")
+    return value
+
+
+def local(root, value, suffixes):
+    require(isinstance(value, str) and not Path(value).is_absolute(), "Use a project-relative file")
+    path = (root / value).resolve()
+    require(path.is_relative_to(root) and path.is_file() and path.suffix.lower() in suffixes,
+            f"Missing or unsupported project file: {value}")
+    return path
+
+
+def integers(values, length, low=0, high=16384):
+    require(isinstance(values, list) and len(values) == length and
+            all(type(n) is int and low <= n <= high for n in values), f"Invalid coordinates: {values}")
+    return values
+
+
+def rgb(path):
+    with Image.open(path) as im:
+        return im.convert("RGB")
+
+
+def carve(source, box, polygon=None):
+    x, y, w, h = integers(box, 4)
+    require(w > 0 and h > 0 and w*h <= 16_000_000, "Invalid crop dimensions")
+    with Image.open(source) as im:
+        require(x+w <= im.width and y+h <= im.height, "Crop exceeds source")
+        im = im.convert("RGBA").crop((x, y, x+w, y+h))
+    if polygon is not None:
+        require(len(polygon) >= 3, "A matte needs at least three points")
+        for point in polygon:
+            px, py = integers(point, 2)
+            require(px <= w and py <= h, "Matte points are relative to the crop")
+        scale = 4 if w*h <= 4_000_000 else 2
+        mask = Image.new("L", (w*scale, h*scale))
+        ImageDraw.Draw(mask).polygon([(px*scale, py*scale) for px, py in polygon], fill=255)
+        alpha = ImageChops.multiply(im.getchannel("A"), mask.resize(im.size, Image.Resampling.BOX))
+        im.putalpha(alpha)
+    return im
+
+
+def measure(ref, out, diff_path=None):
+    require(ref.size == out.size, f"Size mismatch: {ref.size} vs {out.size}")
+    diff = ImageChops.difference(ref, out)
+    channels = diff.split()
+    high = ImageChops.lighter(ImageChops.lighter(*channels[:2]), channels[2])
+    hist = high.histogram()
+    pixels = ref.width * ref.height
+    changed = pixels - hist[0]
+    energy = sum(n*count for channel in channels for n, count in enumerate(channel.histogram()))
+    if diff_path:
+        high.point([min(255, n*4) for n in range(256)]).save(diff_path)
+    return {"rgb_mae": round(energy / (pixels*3), 9), "changed_pixels": changed,
+            "changed_percent": round(100*changed / pixels, 6), "gt24_pixels": sum(hist[25:]),
+            "pixel_perfect": changed == 0}
+
+
+def esc(value):
+    return html.escape(str(value), quote=True)
+
+
+def color(value):
+    require(isinstance(value, str) and COLOR.fullmatch(value), f"Invalid color: {value}")
+    return value
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False)+"\n", encoding="utf-8")
+
+
+class Kit:
+    def __init__(self, spec, out):
+        self.spec = spec
+        self.src, self.out = spec.parent, out
+        self.data = json.loads(spec.read_text(encoding="utf-8"))
+        require(self.data.get("version") == 1, "Specify version: 1")
+        self.assets = {}
+        self.fonts = {}
+        self.instances = Counter()
+        self.expanded_count = 0
+
+    def files(self):
+        for folder in ("assets", "fonts", "scenes", "proof"):
+            (self.out / folder).mkdir()
+        for key, entry in self.data.get("assets", {}).items():
+            ident(key)
+            variants = {}
+            for variant, data in entry["variants"].items():
+                ident(variant)
+                src = local(self.src, data["file"], {".png", ".jpg", ".jpeg", ".webp"})
+                if "crop" in data:
+                    im = carve(src, data["crop"], data.get("polygon"))
+                    with Image.open(src) as original:
+                        require(im.size != original.size, "A full screenshot is not a carve-out")
+                else:
+                    require("polygon" not in data, "A polygon requires crop coordinates")
+                    with Image.open(src) as original:
+                        im = original.convert("RGBA")
+                fname = f"assets/{key}--{variant}.png"
+                im.save(self.out / fname)
+                variants[variant] = {"file": fname, "size": list(im.size),
+                                     "alpha": im.getchannel("A").getextrema()[0] < 255}
+            require(variants, f"{key} has no variants")
+            notes = entry.get("notes", "")
+            self.assets[key] = {"role": entry.get("role", "art"), "notes": notes, "variants": variants}
+        for key, entry in self.data.get("fonts", {}).items():
+            ident(key)
+            src = local(self.src, entry["file"], {".woff", ".woff2"})
+            lic = local(self.src, entry["license"], {".txt", ".md"})
+            dest = f"fonts/{key}{src.suffix.lower()}"
+            destlic = f"fonts/{key}-license.txt"
+            weight = integers([entry.get("weight", 400)], 1, 100, 900)[0]
+            shutil.copyfile(src, self.out / dest)
+            shutil.copyfile(lic, self.out / destlic)
+            self.fonts[key] = {"file": dest, "license": destlic, "weight": weight}
+        shutil.copyfile(HERE / "scene.css", self.out / "scene.css")
+        if self.data.get("css"):
+            shutil.copyfile(local(self.src, self.data["css"], {".css"}), self.out / "theme.css")
+        else:
+            (self.out / "theme.css").write_text("", encoding="utf-8")
+
+    def expand(self, nodes, bindings=None, chain=(), level=0):
+        require(isinstance(nodes, list) and level <= 24, "Invalid or excessively nested layers")
+        result = []
+        seen = set()
+        for raw in nodes:
+            self.expanded_count += 1
+            require(self.expanded_count <= 10000, "Too many expanded instances")
+            require(isinstance(raw, dict), "Each node must be an object")
+            node = {}
+            for key, value in raw.items():
+                if isinstance(value, str) and value.startswith("$"):
+                    require(bindings is not None and value[1:] in bindings,
+                            f"Unbound slot: {value}")
+                    value = bindings[value[1:]]
+                node[key] = value
+            name = ident(node["id"])
+            require(name not in seen, f"Duplicate sibling ID: {name}")
+            seen.add(name)
+            children = raw.get("children", [])
+            if "component" in node:
+                component = ident(node["component"])
+                require(component not in chain, f"Cyclic component: {component}")
+                definition = self.data["components"][component]
+                slots = {**definition.get("slots", {})}
+                for key, value in raw.get("slots", {}).items():
+                    require(key in slots, f"Unknown {component} slot: {key}")
+                    if isinstance(value, str) and value.startswith("$"):
+                        require(bindings is not None and value[1:] in bindings, f"Unbound slot: {value}")
+                        value = bindings[value[1:]]
+                    slots[key] = value
+                children = self.expand(definition["nodes"], slots, (*chain, component), level+1)
+                node["class"] = " ".join(filter(None, (definition.get("class"), node.get("class"))))
+            else:
+                children = self.expand(children, bindings, chain, level+1) if children else []
+            node["children"] = children
+            node.pop("slots", None)
+            result.append(node)
+        return result
+
+    def render(self, nodes, prefix=""):
+        parts = []
+        for n in nodes:
+            name = n["id"]
+            node_id = f"{prefix}/{name}" if prefix else name
+            kind = n.get("kind", "group")
+            cls = " ".join(ident(part) for part in n.get("class", "").split())
+            style, attrs = [], []
+            if "box" in n:
+                x, y, w, h = integers(n["box"], 4, -16384)
+                require(w > 0 and h > 0, "Box width and height must be positive")
+                style += [f"position:absolute;left:{x}px;top:{y}px;width:{w}px;height:{h}px"]
+            if "fill" in n:
+                style.append(f"background:{color(n['fill'])}")
+            if n.get("clip"):
+                style.append("overflow:hidden")
+            if "asset" in n:
+                asset_id = n["asset"]
+                definition = self.assets[asset_id]
+                variant = n.get("variant", next(iter(definition["variants"])))
+                asset = definition["variants"][variant]
+                url = "../" + asset["file"]
+                attrs += [f'data-asset="{esc(asset_id)}"', f'data-variant="{esc(variant)}"']
+                self.instances[asset_id] += 1
+            if kind == "slice":
+                require("asset" in n, "Slice requires an asset")
+                t, r, b, l = integers(n["insets"], 4)
+                fill_slice = type(n.get("fill_center", False)) is bool and n.get("fill_center", False)
+                for v in definition["variants"].values():
+                    aw, ah = v["size"]
+                    require(l+r < aw and t+b < ah, f"Slice insets exceed {asset_id} variant bounds")
+                if "box" in n:
+                    require(w >= l+r and h >= t+b, "Slice box is smaller than its fixed insets")
+                style += [f"border-width:{t}px {r}px {b}px {l}px;border-style:solid;border-color:transparent",
+                          f"border-image-source:url('{url}')", f"border-image-slice:{t} {r} {b} {l}" +
+                          (" fill" if fill_slice else "")]
+            content = self.render(n["children"], node_id)
+            tag = "div"
+            if kind == "art":
+                require("asset" in n and not content, "Art requires an asset and no children")
+                tag = "img"
+                aw, ah = asset["size"]
+                attrs += [f'src="{esc(url)}"', f'alt="{esc(n.get("alt", ""))}"',
+                          f'width="{aw}"', f'height="{ah}"']
+            elif kind in {"text", "button"}:
+                tag = n.get("tag", "span") if kind == "text" else "button"
+                require(tag in ({"span", "p", "h1", "h2", "h3"} if kind == "text" else {"button"}),
+                        f"Unsupported tag: {tag}")
+                require(not content and "asset" not in n, "Live text has no image or children")
+                if kind == "button":
+                    attrs += ['type="button"']
+                if "font" in n:
+                    font = ident(n["font"])
+                    style += [f"font-family:kit-{font},sans-serif;font-weight:{self.fonts[font]['weight']}"]
+                    attrs += [f'data-font="kit-{font}"']
+                content = esc(n["text"])
+            else:
+                require(kind in {"group", "slice"} and (kind == "slice" or "asset" not in n),
+                        f"Unsupported layer: {kind}")
+            role = ident(n.get("role", "content"))
+            attrs += [f'data-layer="{esc(node_id)}"', f'data-role="{role}"', f'data-kind="{kind}"',
+                      f'class="node {kind} {esc(cls)}"', f'style="{esc(";".join(style))}"']
+            parts += [f"<{tag} {' '.join(attrs)}>" + (f"{content}</{tag}>" if tag != "img" else "")]
+        return "\n".join(parts)
+
+    def build(self):
+        self.files()
+        rules = []
+        for key, f in self.fonts.items():
+            name = Path(f["file"]).suffix[1:].lower()
+            payload = base64.b64encode((self.out / f["file"]).read_bytes()).decode("ascii")
+            rules.append(f"@font-face{{font-family:kit-{key};font-weight:{f['weight']};"
+                         f"src:url('data:font/{name};base64,{payload}')}}")
+        fonts = "\n".join(rules)
+        scenes, references = [], {}
+        ids = set()
+        require(self.data["scenes"], "At least one scene is required")
+        for scene in self.data["scenes"]:
+            key = ident(scene["id"])
+            require(key not in ids, f"Duplicate scene: {key}")
+            ids.add(key)
+            size = w, h = integers(scene["size"], 2, 1)
+            require(w*h <= 24_000_000, "Scene too large")
+            layout = scene.get("layout", "fixed")
+            require(layout in {"fixed", "responsive"}, f"Invalid layout: {layout}")
+            label = scene.get("title", key)
+            background = color(scene.get("background", "#ffffff"))
+            layers = self.expand(scene["nodes"])
+            markup = self.render(layers)
+            frame = f"width:{w}px;height:{h}px" if layout == "fixed" else f"max-width:{w}px;min-height:{h}px"
+            page = f'''<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'self' file: data: 'unsafe-inline'; font-src data:">
+<title>{esc(label)}</title><link rel="stylesheet" href="../scene.css"><style>{fonts}</style>
+<link rel="stylesheet" href="../theme.css">
+<main class="scene {layout}" style="{frame};background:{background}">{markup}</main></html>'''
+            (self.out / f"scenes/{key}.html").write_text(page, encoding="utf-8")
+            views = []
+            if "reference" in scene:
+                views.append({"id": "native", "file": scene["reference"], "size": size})
+            views.extend(scene.get("views", []))
+            for view in views:
+                name = ident(view["id"])
+                require((key, name) not in references, f"Duplicate view: {key}/{name}")
+                vw, vh = integers(view["size"], 2, 1)
+                path = local(self.src, view["file"], {".png", ".jpg", ".jpeg", ".webp"})
+                image = rgb(path)
+                require(image.size == (vw, vh), f"Reference size mismatch: {key}/{name}")
+                references[(key, name)] = (vw, vh, image)
+            scenes.append({"id": key, "title": label, "size": size, "layout": layout,
+                           "registration": scene.get("registration"), "layers": layers})
+        for asset, count in self.instances.items():
+            self.assets[asset]["instances"] = count
+        manifest = {"version": 1, "title": self.data.get("title", "Scene resource kit"),
+                    "assets": self.assets, "fonts": self.fonts, "scenes": scenes,
+                    "components": self.data.get("components", {}), "notes": self.data.get("notes", [])}
+        return manifest, references
+
+
+def check_variants(page, assets):
+    return page.evaluate("""async assets => {
+      const placements = [...document.querySelectorAll("[data-asset]")];
+      const layout = () => [...document.querySelectorAll("[data-layer]")].map(n => {
+        const {x,y,width,height} = n.getBoundingClientRect();
+        return [x,y,width,height,n.textContent];
+      });
+      const starting = JSON.stringify(layout());
+      const checked = {};
+      for (const id of new Set(placements.map(n => n.dataset.asset))) {
+        const nodes = placements.filter(n => n.dataset.asset === id);
+        const variants = Object.values(assets[id].variants);
+        if (variants.length < 2) continue;
+        for (const v of variants) {
+          const image = new Image();
+          image.src = "../" + v.file;
+          await image.decode();
+          for (const node of nodes) {
+            if (node.tagName === "IMG") node.setAttribute("src", image.getAttribute("src"));
+            else node.style.borderImageSource = 'url("' + image.getAttribute("src") + '")';
+          }
+          await Promise.all(nodes.filter(n => n.tagName === "IMG").map(n => n.decode()));
+          if (JSON.stringify(layout()) !== starting) throw Error("Variant changes layout or text: " + id);
+        }
+        for (const node of nodes) {
+          const v = assets[id].variants[node.dataset.variant];
+          if (node.tagName === "IMG") node.setAttribute("src", "../" + v.file);
+          else node.style.borderImageSource = 'url("../' + v.file + '")';
+        }
+        await Promise.all(nodes.filter(n => n.tagName === "IMG").map(n => n.decode()));
+        checked[id] = {variants: variants.length, placements: nodes.length};
+      }
+      return checked;
+    }""", assets)
+
+
+def capture(out, manifest, refs, executable):
+    from playwright.sync_api import sync_playwright
+    proof = {"dpr": 1, "views": {}, "checks": {}}
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=executable)
+        proof["chromium"] = browser.version
+        context = browser.new_context(device_scale_factor=1, reduced_motion="reduce")
+        context.route(re.compile(r"^(https?|wss?):"), lambda route: route.abort())
+        page = context.new_page()
+        page.set_default_timeout(10000)
+        cdp = context.new_cdp_session(page)
+        cdp.send("DOM.enable")
+        cdp.send("CSS.enable")
+        for scene in manifest["scenes"]:
+            key = scene["id"]
+            candidates = [(name, *d) for (s, name), d in refs.items() if s == key]
+            if not any(name == "native" for name, *_ in candidates):
+                candidates.insert(0, ("native", *scene["size"], None))
+            if scene["layout"] == "responsive" and not any(w == 390 for _, w, *_ in candidates):
+                require(not any(name == "reflow-390" for name, *_ in candidates), "reflow-390 is reserved")
+                candidates.append(("reflow-390", 390, scene["size"][1], None))
+            for name, w, h, reference in candidates:
+                page.set_viewport_size({"width": w, "height": h})
+                page.goto((out / f"scenes/{key}.html").as_uri())
+                decoded = page.evaluate("""async () => {
+                  await document.fonts.ready;
+                  return (await Promise.all([...document.images].map(
+                    async i => { try { await i.decode(); return true } catch { return false } }
+                  ))).every(Boolean);
+                }""")
+                require(decoded, f"Failed to decode artwork in {key}/{name}")
+                width = page.evaluate("document.documentElement.scrollWidth")
+                require(scene["layout"] == "fixed" or width <= w, f"Horizontal overflow in {key}/{name}: {width}px")
+                rows = page.locator("[data-font]").evaluate_all("""nodes => nodes.map(n => ({
+                    id:n.dataset.layer, family:n.dataset.font, text:n.textContent.trim()
+                })).filter(n => n.text)""")
+                root = cdp.send("DOM.getDocument")["root"]["nodeId"]
+                faces = {}
+                for row in rows:
+                    node = cdp.send("DOM.querySelector", {"nodeId": root,
+                        "selector": f'[data-layer="{row["id"]}"]'})["nodeId"]
+                    faces[row["id"]] = cdp.send("CSS.getPlatformFontsForNode", {"nodeId": node})["fonts"]
+                    loaded = page.evaluate("(family) => [...document.fonts].some(f => f.family === family && f.status === 'loaded')",
+                                           row["family"])
+                    require(loaded and faces[row["id"]] and
+                            all(f["isCustomFont"] for f in faces[row["id"]]),
+                            f"Bundled font did not cover {key}/{name}/{row['id']}")
+                base = f"proof/{key}--{name}"
+                swaps = check_variants(page, manifest["assets"])
+                page.screenshot(path=out / f"{base}-render.png", animations="disabled")
+                result = {"size": [w, h], "swaps": swaps, "render": f"{base}-render.png", "fonts": faces,
+                          "content_height": page.locator("main").evaluate("n => n.scrollHeight"),
+                          "has_reference": reference is not None}
+                if reference is not None:
+                    reference.save(out / f"{base}-reference.png")
+                    result.update({"reference": f"{base}-reference.png", "difference": f"{base}-diff.png",
+                                   "reference_id": hashlib.sha256(reference.tobytes()).hexdigest()})
+                    result.update(measure(reference, rgb(out / result["render"]), out / result["difference"]))
+                proof["views"][f"{key}/{name}"] = result
+            proof["checks"][key] = {"image_decode": True, "font_audit": True,
+                                    "reflow_tested": scene["layout"] == "responsive"}
+        browser.close()
+    return proof
+
+
+def gating(proof, baseline):
+    require(baseline["dpr"] == proof["dpr"] and baseline["chromium"] == proof["chromium"],
+            "Baseline uses a different capture configuration")
+    compared = 0
+    for name, old in baseline["views"].items():
+        if not old["has_reference"]:
+            continue
+        new = proof["views"].get(name, {})
+        require(new.get("reference_id") == old["reference_id"] and new.get("size") == old["size"],
+                f"Baseline reference changed or went missing: {name}")
+        require(new["rgb_mae"] <= old["rgb_mae"] and new["changed_pixels"] <= old["changed_pixels"],
+                f"Regression in {name}: MAE {old['rgb_mae']} → {new['rgb_mae']}; "
+                f"changed pixels {old['changed_pixels']} → {new['changed_pixels']}")
+        compared += 1
+    require(compared, "Baseline has no reference-backed views to compare")
+
+
+def validate_assets(manifest, refs, out):
+    # Reject exact reference copies even when compressed or renamed.
+    by_size = {}
+    for _, _, im in refs.values():
+        by_size.setdefault(im.size, []).append(im)
+    for asset in manifest["assets"].values():
+        for variant in asset["variants"].values():
+            dims = tuple(variant["size"])
+            if dims in by_size:
+                actual = rgb(out / variant["file"])
+                require(not any(ImageChops.difference(actual, im).getbbox() is None for im in by_size[dims]),
+                        f"Reference cannot be shipped as an assembly asset: {variant['file']}")
+
+
+def resource_uri(path):
+    kind = {".woff": "font/woff", ".woff2": "font/woff2"}.get(
+        path.suffix, mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+    return "data:" + kind + ";base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+
+
+def demo(manifest, proof, out, standalone=False):
+    html_source = (HERE / "demo.html").read_text(encoding="utf-8")
+    pages = {s["id"]: (out / f"scenes/{s['id']}.html").read_text(encoding="utf-8") for s in manifest["scenes"]}
+    payload = {"manifest": manifest, "proof": proof, "pages": pages}
+    if standalone:
+        styles = {f"../{name}": resource_uri(out / name) for name in ("theme.css", "scene.css")}
+        files = {f.relative_to(out).as_posix(): resource_uri(f)
+                 for folder in ("assets", "proof", "fonts") for f in (out / folder).iterdir() if f.is_file()}
+        for name in ("manifest.json", "proof.json"):
+            files[name] = resource_uri(out / name)
+        payload["files"] = files
+        payload["styles"] = styles
+        html_source = html_source.replace('<link rel="stylesheet" href="demo.css">',
+            '<style>' + (HERE / "demo.css").read_text(encoding="utf-8") + '</style>')
+        html_source = html_source.replace('<script defer src="demo.js"></script>', "")
+        html_source = html_source.replace('</body>',
+            '<script>' + (HERE / "demo.js").read_text(encoding="utf-8") + '</script></body>')
+    else:
+        shutil.copyfile(HERE / "demo.css", out / "demo.css")
+        shutil.copyfile(HERE / "demo.js", out / "demo.js")
+    data = json.dumps(payload, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c")
+    return html_source.replace("@DATA@", data)
+
+
+def archive(out, dest):
+    require(not dest.exists() and not dest.is_relative_to(out), "Choose a new ZIP path outside the kit")
+    with zipfile.ZipFile(dest, "x", compression=zipfile.ZIP_DEFLATED) as z:
+        for path in sorted(out.rglob("*")):
+            require(not path.is_symlink(), "Refusing to archive symbolic links")
+            if path.is_file():
+                info = zipfile.ZipInfo(path.relative_to(out).as_posix())
+                info.external_attr = 0o644 << 16
+                z.writestr(info, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--browser", help="Existing Chromium executable instead of pinned browser")
+    commands = parser.add_subparsers(dest="command", required=True)
+    b = commands.add_parser("build", help="Build and check scenes, proof, manifest and demo")
+    b.add_argument("spec", type=Path)
+    b.add_argument("output", type=Path, help="New directory for the portable kit")
+    b.add_argument("--baseline", type=Path, help="Previous proof.json; reject regressions")
+    commands.add_parser("doctor", help="Check if the installed Chromium can run")
+    z = commands.add_parser("archive", help="Bundle a previously built kit")
+    z.add_argument("kit", type=Path)
+    z.add_argument("output", type=Path)
+    p = commands.add_parser("preview", help="Export a single-file review demo from a built kit")
+    p.add_argument("kit", type=Path)
+    p.add_argument("output", type=Path)
+    args = parser.parse_args()
+    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(Path(sys.prefix) / ".browsers"))
+    browser = str(Path(args.browser).resolve()) if args.browser else None
+    if args.command == "doctor":
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            with pw.chromium.launch(executable_path=browser) as chromium:
+                print(f"Chromium {chromium.version} ready")
+        return
+    if args.command in {"archive", "preview"}:
+        src = args.kit.resolve()
+        require((src / "manifest.json").is_file() and (src / "index.html").is_file(), "Not a built kit")
+        if args.command == "archive":
+            archive(src, args.output.resolve())
+        else:
+            require(args.output.suffix.lower() == ".html", "Preview output must end in .html")
+            manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+            proof = json.loads((src / "proof.json").read_text(encoding="utf-8"))
+            content = demo(manifest, proof, src, standalone=True)
+            with args.output.open("x", encoding="utf-8") as file:
+                file.write(content)
+        return
+    out = args.output.resolve()
+    require(not out.exists(), "Output directory must not already exist")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".kit-", dir=out.parent) as tmp:
+        stage = Path(tmp) / "kit"
+        stage.mkdir()
+        manifest, refs = Kit(args.spec.resolve(), stage).build()
+        validate_assets(manifest, refs, stage)
+        proof = capture(stage, manifest, refs, browser)
+        if args.baseline:
+            gating(proof, json.loads(args.baseline.read_text(encoding="utf-8")))
+        write_json(stage / "manifest.json", manifest)
+        write_json(stage / "proof.json", proof)
+        (stage / "index.html").write_text(demo(manifest, proof, stage), encoding="utf-8")
+        stage.rename(out)
+    print(out / "index.html")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, OSError, TypeError) as error:
+        sys.exit(f"Scene kit: {error}")

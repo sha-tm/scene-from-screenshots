@@ -1,0 +1,29 @@
+name: Scene kit runtime
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install runtime and Chromium
+        run: |
+          python -m pip install playwright==1.62.0
+          python -m playwright install-deps chromium
+          python skills/scene-from-screenshots/scripts/install.py --venv .venv
+      - name: Build, test and export the example
+        run: .venv/bin/python tests/smoke.py --keep example-output
+      - uses: actions/upload-artifact@v4
+        with:
+          name: example-scene-kit
+          path: |
+            example-output/review.html
+            example-output/kit.zip
