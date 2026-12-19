@@ -1,0 +1,5 @@
+.venv/
+.browsers/
+__pycache__/
+example-output/
+.test-skills/

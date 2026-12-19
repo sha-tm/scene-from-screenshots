@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scene kit review</title>
+<link rel="stylesheet" href="demo.css">
+<script type="application/json" id="kit-data">@DATA@</script>
+<script defer src="bind-asset.js"></script>
+<script defer src="demo.js"></script>
+</head>
+<body>
+<header>
+  <div class="eyebrow">RESOURCE KIT / REVIEW</div>
+  <h1 id="title"></h1>
+  <p>Inspect the assembled scene, then test its parts without changing the shipped files.</p>
+  <nav aria-label="Deliverables"><a href="manifest.json" download>Manifest ↓</a><a href="proof.json" download>Proof data ↓</a><a id="open-scene" target="_blank" rel="noopener">Open assembly ↗</a></nav>
+</header>
+<main>
+<section class="panel" aria-labelledby="preview-title">
+  <h2 id="preview-title">Assembly</h2>
+  <div class="controls">
+    <label>Scene <select id="scene" aria-label="Scene"></select></label>
+    <label>Viewport <select id="viewport" aria-label="Viewport"><option value="native">Reference width</option><option value="390">390px preview</option></select></label>
+    <label><input type="checkbox" id="ui"> UI off</label>
+    <label>Matte <select id="matte" aria-label="Matte"><option value="grid">Checkerboard</option><option value="black">Black</option><option value="white">White</option></select></label>
+    <button id="replay" type="button">Replay layers</button>
+    <button id="reset" type="button">Reset changes</button>
+  </div>
+  <div id="preview" data-matte="grid"><iframe id="frame" title="Interactive scene assembly" sandbox="allow-same-origin"></iframe></div>
+  <p id="status" role="status">Loading preview…</p>
+  <div class="controls">
+    <label>Paint order <select id="layers" aria-label="Paint order"><option value="">All layers</option></select></label>
+    <label id="edit-label" hidden>Edit selected text <input id="edit"></label>
+  </div>
+</section>
+<section class="panel" aria-labelledby="asset-title">
+  <h2 id="asset-title">Resources</h2>
+  <p>Download individual assets or audition a variant wherever its shared ID is used.</p>
+  <div id="assets" class="cards"></div>
+  <ul id="notes"></ul>
+</section>
+<section class="panel" aria-labelledby="proof-title">
+  <h2 id="proof-title">Verified reference comparisons</h2>
+  <label>Capture <select id="capture" aria-label="Capture"></select></label>
+  <p id="score"></p>
+  <div class="cards" id="proof"></div>
+</section>
+</main>
+</body>
+</html>

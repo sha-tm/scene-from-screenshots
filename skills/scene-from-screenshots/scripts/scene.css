@@ -1,0 +1,8 @@
+*, *::before, *::after { box-sizing: border-box }
+body, h1, h2, h3, p { margin: 0 }
+body { color: #14171c; font-family: system-ui, sans-serif }
+.scene, .node { position: relative; isolation: isolate }
+.scene.fixed { overflow: hidden }
+.art { display: block; max-width: 100%; object-fit: fill }
+.text { display: block; white-space: pre-wrap }
+.button { font: inherit; color: inherit }
