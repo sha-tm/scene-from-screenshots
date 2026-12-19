@@ -129,3 +129,46 @@ specific component.
 The input spec is never edited. Choose a new output file beside it so asset
 paths stay relative. Translation fitting does not change size, restyle text,
 or modify responsive layout.
+
+## Shared fixed-component fitting
+
+Use `KIT trial SPEC NEW_SESSION --shared-fit` when you can identify a repeated
+fixed component from screenshots. Keep the existing spec boxes as the baseline;
+this feature searches deltas, not an absolute common size. Add a top-level
+`fit_groups` array:
+
+```json
+[
+  {
+    "id": "reward-grid",
+    "shared": ["width", "height", "gap_x", "gap_y", "inset_x", "inset_y"],
+    "instances": [
+      {"scene":"garden","layer":"rewards/tile-a","column":0,"row":0,"inset":"label"},
+      {"scene":"garden","layer":"rewards/tile-b","column":1,"row":0,"inset":"label"},
+      {"scene":"temple","layer":"rewards/tile-a","column":0,"row":0,"inset":"label"}
+    ]
+  }
+]
+```
+
+- Choose only needed dimensions. Every member is a directly authored,
+  explicitly boxed layer or component instance in a reference-backed fixed
+  scene. Grid indices start at zero and default to zero. A gap delta moves by
+  `column × gap_x` / `row × gap_y`; each scene also has its own x/y anchor.
+- Width and height resize the outer box using its existing CSS or slices.
+  They do not rescale/repaint art or automatically change fixed child boxes.
+  For inset axes, `inset` is a relative path to an explicitly boxed authored
+  descendant or child in a component definition. Include every instance that
+  uses an edited definition; undeclared changes fail the rebuild check.
+- Each parameter/anchor coordinate is bounded to ±4 CSS pixels. Up to three
+  groups, 24 members and eight reference-backed captures per group. Masked
+  crop matching ranks up to 360 shared proposals; Chromium checks up to 28
+  shortlisted vectors per group. The shortlist is heuristic, not exhaustive.
+- A candidate must improve total RGB error without increasing MAE or exact
+  changed-pixel count in any view. Hiding the declared roots before/after
+  must leave identical pixels; final rebuilt frames must match the verified
+  frames. All undeclared boxes/content must stay unchanged.
+- See `SESSION/trial.json` for `shared_fit` (baseline/final metrics, accepted
+  spec and per-group decisions) and `accepted` (verified offline demo/kit).
+  No safe gain is a legitimate result: the baseline is retained. The demo
+  opens both views at 390px (fixed scenes scale, not reflow).

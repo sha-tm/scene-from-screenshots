@@ -30,6 +30,8 @@ jobs:
           .venv/bin/python .test-skills/scene-from-screenshots/scripts/kit.py doctor
       - name: Build, test and export the example
         run: .venv/bin/python tests/smoke.py --keep example-output
+      - name: Test shared fitting through installed CLI
+        run: .venv/bin/python tests/shared_fit.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
       - uses: actions/upload-artifact@v4
         with:
           name: example-scene-kit-${{ matrix.os }}

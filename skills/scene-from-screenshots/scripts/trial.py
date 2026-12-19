@@ -70,7 +70,7 @@ def verify_preview(path, scenes, executable):
             raise ValueError("Offline demo did not load cleanly or deliver its manifest")
 
 
-def run_trial(spec, session, browser, *, build, gate, preview):
+def run_trial(spec, session, browser, *, build, gate, preview, verify=None):
     session.mkdir(parents=True, exist_ok=True)
     state_path = session / "trial.json"
     state = read_json(state_path) if state_path.exists() else {"attempts": [], "accepted": None}
@@ -95,6 +95,8 @@ def run_trial(spec, session, browser, *, build, gate, preview):
                        for key in old for metric in ("rgb_mae", "changed_pixels")):
                 review["decision"] = "unchanged"
                 raise ValueError("No accuracy gain; keeping the accepted kit")
+        if verify:
+            verify(kit, proof)
         artifact = attempt / "review.html"
         artifact.write_text(preview(manifest, proof, kit, standalone=True), encoding="utf-8")
         verify_preview(artifact, manifest["scenes"], browser)

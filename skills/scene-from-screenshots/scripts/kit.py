@@ -559,7 +559,9 @@ def main():
     t = commands.add_parser("trial", help="Build and evaluate one bounded, screenshot-backed candidate")
     t.add_argument("spec", type=Path)
     t.add_argument("session", type=Path)
-    t.add_argument("--auto-fit", action="store_true", help="Run bounded automatic geometry passes")
+    mode = t.add_mutually_exclusive_group()
+    mode.add_argument("--auto-fit", action="store_true", help="Run bounded automatic geometry passes")
+    mode.add_argument("--shared-fit", action="store_true", help="Fit declared shared component geometry")
     args = parser.parse_args()
     os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(Path(sys.prefix) / ".browsers"))
     browser = str(Path(args.browser).resolve()) if args.browser else None
@@ -600,6 +602,9 @@ def main():
                                browser, build=build_kit, gate=gating)
 
             state = run_auto_trial(spec, session, browser, fit=fit, **services)
+        elif args.shared_fit:
+            from shared_trial import run_shared_trial
+            state = run_shared_trial(spec, session, browser, **services)
         else:
             state = run_trial(spec, session, browser, **services)
         print(json.dumps(state, ensure_ascii=False, indent=2))

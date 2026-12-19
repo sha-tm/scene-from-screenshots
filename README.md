@@ -44,7 +44,10 @@ KIT archive output/kit output/kit.zip
 
 Read `output/trial/trial.json` for the accepted kit and verified offline preview.
 Pass `--auto-fit` to try up to three deterministic alignment improvements after
-the baseline, with the original spec untouched.
+the baseline, with the original spec untouched. For declared repeated components, use
+`KIT trial project/scene.json output/shared --shared-fit` instead. It fits shared
+size, spacing and text placement with independent fixed-scene anchors; it
+keeps only verified gains and never rewrites the input spec.
 
 Open the output's **`index.html`** in Chromium, or serve the folder with
 `python -m http.server --directory output/kit --bind 127.0.0.1`. Its interactive
