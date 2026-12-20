@@ -1,6 +1,7 @@
 """One exact-looking baked starter, one independent repair, one rejected regression."""
 import argparse
 from copy import deepcopy
+from hashlib import sha256
 import json
 from pathlib import Path
 import shutil
@@ -80,11 +81,27 @@ def exercise(root,command):
     assert first["views"]["scene/native"]["changed_pixels"]==0 and first["ownership"]["scene"]["status"]=="rejected"
     by_owner={f["id"]:f for f in first["ownership"]["scene"]["families"]}
     assert by_owner["figure"]["removal_significant_pixels"]==0
+    off_color=deepcopy(starter)
+    off_color["scenes"][0]["nodes"][-1]["fill"]="#445566"
+    run("build",write("low-score.json",off_color),"low-score")
+    baseline = root/"low-score/proof.json"
+    run("build",root/"starter.json","persistent","--baseline",baseline)
+    score_only=json.loads((root/"persistent/proof.json").read_text())
+    assert score_only["views"]["scene/native"]["changed_pixels"]==0 and score_only["delivery"]["status"]=="draft"
+    assert json.loads(baseline.read_text())["views"]["scene/native"]["changed_pixels"]>0
+    persisted=score_only["ownership_comparison"]
+    assert persisted["baseline_sha256"]==sha256(baseline.read_bytes()).hexdigest()
+    failed=next(row for row in persisted["findings"] if row["family"]=="figure")
+    assert failed["before"]==failed["after"]==by_owner["figure"]["findings"]
+    assert (root/"low-score"/failed["before_evidence"]).is_file()
+    assert (root/"persistent"/failed["after_evidence"]).is_file()
 
     run("build",write("repair.json",fixed),"repair","--baseline",root/"starter/proof.json")
     repaired=json.loads((root/"repair/proof.json").read_text())
     assert repaired["views"]["scene/native"]["changed_pixels"]==0
     own=repaired["ownership"]["scene"]
+    assessed=next(row for row in repaired["ownership_comparison"]["findings"] if row["family"]=="figure")
+    assert assessed["before"]==failed["before"] and assessed["after"]==[]
     assert own["status"]=="review-required" and repaired["delivery"]["status"]=="draft"
     assert all(f["removal_significant_pixels"]>0 for f in own["families"])
     assert any(f.get("panel_only") for f in own["families"])

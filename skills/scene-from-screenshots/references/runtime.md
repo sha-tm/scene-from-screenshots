@@ -395,14 +395,19 @@ Run this loop before handing off (not as a suggestion for the next turn):
    Hide or move the portrait and inspect its old footprint. Read the
    source-edge overlay and both neutral mattes at native scale; a missing rim,
    abrupt cut or halo is evidence against the cutout, not permission to hide it.
-3. **Repair once, then decide.** Repair the failed layer, not the whole scene:
+3. **Repair once, then decide.** Target a named setting, ownership or edge
+   failure before cosmetic or score-only fixes. Repair that layer, not the whole scene:
    rebuild a baked panel shell with an independent CSS/slice primitive; narrow
    a coarse trimap or mark a supported hole; constrain an overbroad wipe to the
-   occupied envelope. Without clean same-surface support, leave the named
-   setting region inferred and unresolved. Compare with
+   occupied envelope. If visible donors do not bracket the gap on the same
+   surface or fail to predict held visible patches, leave that setting
+   region inferred and unresolved. Icon polishing is not a substitute. Compare with
    `KIT build fix.json new-kit --baseline first-kit/proof.json` and inspect the
    same isolated views again. Keep the repair only if it resolves the named
    visual failure, regresses no native view, and preserves unrelated paint.
+   Read `ownership_comparison` for machine findings and their before/after
+   proof images. A null result means no comparable capture, not a cleared
+   check. Inspect visual-only defects against the corresponding images.
    Otherwise keep the prior bytes as draft or leave the failed layer
    unresolved; never present a rejected starter as ready.
 4. **Record and deliver.** Save a short handoff with the actual commands used

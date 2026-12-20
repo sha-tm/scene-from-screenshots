@@ -565,6 +565,26 @@ def gating(proof, baseline):
     require(compared, "Baseline has no reference-backed views to compare")
 
 
+def ownership_comparison(baseline, proof):
+    # A cleared machine finding is not clearance of a visible defect.
+    def scopes(report):
+        for scene, row in report.get("ownership", {}).items():
+            yield (scene, None), row["findings"], row["setting"]["render"]
+            for family in row["families"]:
+                yield (scene, family["id"]), family["findings"], family["hidden"]
+
+    old, new = ({key: (findings, file) for key, findings, file in scopes(row)}
+                for row in (baseline, proof))
+    comparison = []
+    for scene, family in sorted(old.keys() | new.keys(), key=lambda key: (key[0], key[1] or "")):
+        before, before_file = old.get((scene, family), (None, None))
+        after, after_file = new.get((scene, family), (None, None))
+        if before or after or after is None:
+            comparison.append({"scene": scene, "family": family, "before": before, "after": after,
+                               "before_evidence": before_file, "after_evidence": after_file})
+    return comparison
+
+
 def validate_assets(manifest, refs, out):
     # Reject exact reference copies even when compressed or renamed.
     by_size = {}
@@ -664,7 +684,12 @@ def build_kit(spec, out, browser, baseline=None):
             (stage / f"scenes/{scene['id']}.html").write_text(renderer.page(scene), encoding="utf-8")
         proof = capture(stage, manifest, refs, browser)
         if baseline:
-            gating(proof, json.loads(baseline.read_text(encoding="utf-8")))
+            raw = baseline.read_bytes()
+            previous = json.loads(raw)
+            gating(proof, previous)
+            if "ownership" in previous or "ownership" in proof:
+                proof["ownership_comparison"] = {"baseline_sha256": hashlib.sha256(raw).hexdigest(),
+                                                 "findings": ownership_comparison(previous, proof)}
         if "delivery" in proof:
             manifest["delivery"] = proof["delivery"]
             proof["source_spec"] = "scene-spec.json"
