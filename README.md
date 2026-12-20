@@ -124,7 +124,7 @@ KIT doctor
 KIT build project/scene.json output/kit
 KIT trial project/scene.json output/trial --auto-fit
 KIT preview output/kit output/review.html
-KIT archive output/kit output/kit.zip
+KIT archive output/kit output/kit.zip --draft
 ```
 
 Read `output/trial/trial.json` for the accepted kit and verified offline preview.

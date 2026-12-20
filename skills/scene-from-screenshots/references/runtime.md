@@ -330,3 +330,45 @@ A pixel-identical replacement may be kept to remove the duplicate. Each shared p
 or beat its independently rendered matte in RGB error and changed pixels,
 in addition to the full-frame gates. Otherwise the independent assets remain.
 Near duplicates, ambiguous alignments and textured underlays are not collapsed.
+
+
+## Setting and foreground ownership
+
+For fixed screenshot scenes, inventory every removable family, including
+foreground figures, frames, cards, controls and live labels. UI off is not
+Setting only. Keep the setting as one art node and group each other family
+under its own top-level owner. Complete fitting first, then set `separation`
+on the final scene to audit its complete inventory:
+
+```json
+{"setting":"setting","inferred_mask":"separated/inferred-mask.png",
+ "families":[{"id":"hero","owner":"hero","box":[32,15,160,230]},
+             {"id":"chrome","owner":"chrome","box":[8,6,630,360]}]}
+```
+
+To generate candidates from screenshot pixels, create `plan.json` beside
+the reference and run `KIT separate plan.json separated` into a new directory.
+Choose coarse, native contour points around visibly removable regions.
+Use `underfill` for authored UI/text and `cutout` for separable artwork:
+
+```json
+{"reference":"screen.png","regions":[
+ {"id":"hero","mode":"cutout","points":[[12,52],[62,21],[114,86],[65,193],[17,150]]},
+ {"id":"label","mode":"underfill","points":[[130,43],[204,43],[204,76],[130,76]]}
+]}
+```
+
+The runner compares local fill, horizontal and vertical continuation on a
+withheld strip of *visible* nearby pixels. This is a seam heuristic, not
+hidden texture truth. It leaves visible setting unchanged outside the
+inferred mask. Underfill regions protect live text from entering cutouts.
+Adjust coarse envelopes or abstain when uncertain; an authorized second
+view may contain better visible setting.
+
+In the demo, use **Setting only**, not UI off; check hidden and moved owners
+against reference and look at isolated artwork on black and white. Native
+ownership evidence is saved in the proof and demo. An unchanged footprint
+fails ownership even when the combined scene matches exactly. A renderer
+cannot judge every ghost or background halo; a draft needs independent visual
+review before acceptance. `KIT archive kit review.zip --draft` explicitly
+exports the unapproved screenshot kit.

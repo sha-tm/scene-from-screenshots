@@ -207,8 +207,8 @@ def loop(root, browser, font, license_file):
     run("preview",kit,root/"review.html")
     assert "private-backup.txt" not in (root/"review.html").read_text()
     assert "ZXh0cmEtbm90LWZvci1kZWxpdmVyeQ==" not in (root/"review.html").read_text()
-    run("archive",kit,root/"kit.zip")
-    run("archive",next_kit,root/"second.zip")
+    run("archive",kit,root/"kit.zip","--draft")
+    run("archive",next_kit,root/"second.zip","--draft")
     assert (root/"kit.zip").read_bytes() == (root/"second.zip").read_bytes()
     with zipfile.ZipFile(root/"kit.zip") as packed:
         assert packed.testzip() is None

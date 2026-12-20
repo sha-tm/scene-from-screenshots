@@ -1,10 +1,11 @@
 "use strict";
 const {manifest, proof, pages, files} = JSON.parse(document.getElementById("kit-data").textContent);
 const by = id => document.getElementById(id);
+by("delivery").hidden = proof.delivery?.status !== "draft";
 const url = path => files?.[path] || path;
 const sceneAsset = path => files?.[path] || "../" + path;
 const select = by("scene"), frame = by("frame"), preview = by("preview");
-const layer = by("layers"), capture = by("capture"), ui = by("ui");
+const layer = by("layers"), capture = by("capture"), ui = by("ui"), settingOnly = by("setting-only");
 const swaps = new Map(), edits = new Map();
 let scene, timer, replay = null;
 const make = (tag, text) => {
@@ -29,16 +30,19 @@ function draw() {
   const frameDoc = frame.contentDocument;
   if (!frameDoc) return;
   const main = frameDoc.querySelector(".scene");
+  const setting = settingOnly.checked ? scene.separation?.setting : null;
   if (main) {
-    if (isolated || replay !== null) main.style.setProperty("background", "transparent", "important");
+    if (!setting && (isolated || replay !== null)) main.style.setProperty("background", "transparent", "important");
     else main.style.background = main.dataset.originalFill || "";
   }
   for (const [i, node] of list.entries()) {
     const key = node.dataset.layer;
     const asset = node.dataset.asset;
-    const hidden = replay !== null ? i >= replay : isolated ?
-      !(key === isolated || key.startsWith(isolated + "/")) : ui.checked && node.dataset.role === "ui";
-    node.style.visibility = hidden ? "hidden" : isolated ? "visible" : "";
+    const hidden = setting ? key !== setting && !key.startsWith(setting + "/") :
+      replay !== null ? i >= replay : isolated ? !(key === isolated || key.startsWith(isolated + "/")) :
+      ui.checked && node.dataset.role === "ui";
+    if (setting) node.style.setProperty("visibility", hidden ? "hidden" : "visible", "important");
+    else node.style.visibility = hidden ? "hidden" : isolated ? "visible" : "";
     if (asset) {
       const file = manifest.assets[asset].variants[swaps.get(asset) || node.dataset.variant].file;
       bindAsset(node, sceneAsset(file));
@@ -92,6 +96,8 @@ function showCapture() {
 function load() {
   stop();
   scene = manifest.scenes.find(s => s.id === select.value);
+  settingOnly.checked = false;
+  by("setting-control").hidden = !scene.separation;
   layer.replaceChildren(); option(layer, "", "All layers");
   capture.replaceChildren();
   for (const key of Object.keys(proof.views).filter(k => k.startsWith(scene.id + "/"))) {
@@ -99,6 +105,29 @@ function load() {
   }
   showCapture();
   by("edit-label").hidden = true;
+  const evidence = by("ownership");
+  evidence.replaceChildren();
+  const ownership = proof.ownership?.[scene.id];
+  if (!ownership && proof.delivery?.missing_ownership.includes(scene.id)) {
+    evidence.append(make("p", "Missing setting-only and foreground ownership proof for " + scene.title + "."));
+  }
+  if (ownership) {
+    for (const reason of ownership.findings) evidence.append(make("p", reason));
+    for (const family of ownership.families) {
+      for (const reason of family.findings) evidence.append(make("p", family.id + ": " + reason));
+    }
+    for (const [label, path] of [["Setting only", ownership.setting.render],["Inferred areas", ownership.setting.inferred]]) {
+      if (!path) continue;
+      const item = make("figure"); item.className = "card";
+      const image = make("img"); image.alt = label; image.src = url(path);
+      item.append(make("figcaption", label), image, link(path, "Download PNG"));
+      evidence.append(item);
+    }
+    for (const path of ownership.files) {
+      if (path === ownership.setting.render || path === ownership.setting.inferred) continue;
+      evidence.append(link(path, path.split("/").pop()));
+    }
+  }
   const assembly = by("open-scene");
   let page = pages[scene.id];
   if (files) {
@@ -172,6 +201,7 @@ for (const [name, font] of Object.entries(manifest.fonts)) {
 for (const note of manifest.notes) by("notes").append(make("li", note));
 select.onchange = load;
 capture.onchange = showCapture;
+settingOnly.onchange = () => { stop(); draw(); };
 ui.onchange = () => {
   stop(); layer.value = ""; by("edit-label").hidden = true; draw();
 };

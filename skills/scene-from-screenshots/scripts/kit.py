@@ -229,8 +229,28 @@ class Kit:
                 image = rgb(path)
                 require(image.size == (vw, vh), f"Reference size mismatch: {key}/{name}")
                 references[(key, name)] = (vw, vh, image)
-            scenes.append({"id": key, "title": label, "size": size, "layout": layout,
-                           "background": background, "registration": scene.get("registration"), "layers": layers})
+            item = {"id": key, "title": label, "size": size, "layout": layout,
+                    "background": background, "registration": scene.get("registration"), "layers": layers}
+            if "separation" in scene:
+                from ownership import declare
+                require(layout == "fixed" and (key, "native") in references,
+                        "Separation needs a fixed, native reference")
+                raw = scene["separation"]
+                require(isinstance(raw, dict), "Separation inventory must be an object")
+                item["separation"] = {**raw}
+                declare(item)
+                mask = local(self.src, raw.get("inferred_mask"), {".png"})
+                with Image.open(mask) as img:
+                    alpha = img.convert("L")
+                    hist = alpha.histogram()
+                    require(alpha.size == (w,h) and hist[0] and 0 < hist[255] <= .72*w*h and not sum(hist[1:255]),
+                            "Expected a binary native inferred mask with enough visible setting")
+                    path = f"proof/{key}--inferred.png"
+                    alpha.save(self.out / path)
+                    item["separation"]["inferred_mask"] = path
+            if views:
+                item["delivery"] = "draft"
+            scenes.append(item)
         counts = Counter(n["asset"] for scene in scenes for n in walk(scene["layers"]) if "asset" in n)
         for asset, count in counts.items():
             self.assets[asset]["instances"] = count
@@ -262,10 +282,11 @@ class SceneHTML:
         layout = scene["layout"]
         frame = f"width:{w}px;height:{h}px" if layout == "fixed" else f"max-width:{w}px;min-height:{h}px"
         markup = self.render(scene["layers"])
+        title = scene["title"] + (" (draft)" if scene.get("delivery") == "draft" else "")
         return f'''<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'self' file: data: 'unsafe-inline'; font-src data:">
-<title>{esc(scene["title"])}</title><link rel="stylesheet" href="{esc(self.url("scene.css"))}"><style>{self.font_css}</style>
+<title>{esc(title)}</title><link rel="stylesheet" href="{esc(self.url("scene.css"))}"><style>{self.font_css}</style>
 <link rel="stylesheet" href="{esc(self.url("theme.css"))}">
 <main class="scene {layout}" data-scene="{ident(scene['id'])}" style="{frame};background:{color(scene["background"])}">{markup}</main></html>'''
 
@@ -478,9 +499,18 @@ def capture(out, manifest, refs, executable):
                                    "reference_id": hashlib.sha256(reference.tobytes()).hexdigest()})
                     result.update(measure(reference, rgb(out / result["render"]), out / result["difference"]))
                 proof["views"][f"{key}/{name}"] = result
+                if reference is not None and name == "native" and "separation" in scene:
+                    from ownership import audit
+                    proof.setdefault("ownership", {})[key] = audit(page, out, scene, reference, base)
             proof["checks"][key] = {"image_decode": True, "font_audit": True,
                                     "reflow_tested": scene["layout"] == "responsive"}
         browser.close()
+    if any(v["has_reference"] for v in proof["views"].values()):
+        ownership = proof.get("ownership", {})
+        proof["delivery"] = {"status":"draft", "reason":"Independent setting and asset review required",
+                             "missing_ownership":[s["id"] for s in manifest["scenes"] if s["id"] not in ownership],
+                             "rejected_ownership":[key for key, row in ownership.items()
+                                                    if row["status"] == "rejected"]}
     return proof
 
 
@@ -527,6 +557,8 @@ def resource_paths(manifest, proof):
     paths.update(f[k] for f in manifest["fonts"].values() for k in ("file", "license"))
     paths.update(v[k] for v in proof["views"].values()
                  for k in ("render", "reference", "difference") if k in v)
+    for row in proof.get("ownership", {}).values():
+        paths.update(row["files"])
     return paths
 
 
@@ -573,6 +605,11 @@ def archive(out, dest, manifest, proof):
                 info = zipfile.ZipInfo(name)
                 info.external_attr = 0o644 << 16
                 z.writestr(info, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+            if any(view["has_reference"] for view in proof["views"].values()):
+                marker = zipfile.ZipInfo("REVIEW-STATUS.txt")
+                marker.external_attr = 0o644 << 16
+                z.writestr(marker, "DRAFT: independently review setting, foreground ownership and matte edges."
+                           + chr(10) + "Matching reference pixels alone are not approval." + chr(10))
         staged.rename(dest)
 
 
@@ -591,6 +628,8 @@ def build_kit(spec, out, browser, baseline=None):
         proof = capture(stage, manifest, refs, browser)
         if baseline:
             gating(proof, json.loads(baseline.read_text(encoding="utf-8")))
+        if "delivery" in proof:
+            manifest["delivery"] = proof["delivery"]
         write_json(stage / "manifest.json", manifest)
         write_json(stage / "proof.json", proof)
         (stage / "index.html").write_text(demo(manifest, proof, stage), encoding="utf-8")
@@ -617,9 +656,13 @@ def main():
     z = commands.add_parser("archive", help="Bundle a previously built kit")
     z.add_argument("kit", type=Path)
     z.add_argument("output", type=Path)
+    z.add_argument("--draft", action="store_true", help="Acknowledge screenshot kits need independent visual review")
     p = commands.add_parser("preview", help="Export a single-file review demo from a built kit")
     p.add_argument("kit", type=Path)
     p.add_argument("output", type=Path)
+    sep = commands.add_parser("separate", help="Generate setting underpaint and art from coarse screenshot envelopes")
+    sep.add_argument("plan", type=Path)
+    sep.add_argument("output", type=Path)
     f = commands.add_parser("fit", help="Fit an authored fixed layer's position and verify in Chromium")
     f.add_argument("spec", type=Path)
     f.add_argument("output", type=Path, help="New candidate spec beside the input")
@@ -646,6 +689,10 @@ def main():
             found["prepared"]=installed
         print(json.dumps(found,indent=2))
         return
+    if args.command == "separate":
+        from separate import run
+        print(json.dumps(run(args.plan.resolve(), args.output.resolve(), local=local, ident=ident), indent=2))
+        return
     if args.command == "doctor":
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
@@ -658,6 +705,8 @@ def main():
         manifest = json.loads(kit_file(src, "manifest.json").read_text(encoding="utf-8"))
         proof = json.loads(kit_file(src, "proof.json").read_text(encoding="utf-8"))
         if args.command == "archive":
+            require(args.draft or not any(v["has_reference"] for v in proof["views"].values()),
+                    "Screenshot kit is a draft; review setting and independent artwork, then use archive --draft")
             archive(src, args.output.absolute(), manifest, proof)
         else:
             require(args.output.suffix.lower() == ".html", "Preview output must end in .html")
@@ -722,6 +771,12 @@ def main():
             from trial import save_state
             state["font_lookup"]=lookup
             save_state(session,state)
+        if state["accepted"]:
+            accepted_proof = json.loads((session / state["accepted"]["kit"] / "proof.json").read_text(encoding="utf-8"))
+            if "delivery" in accepted_proof:
+                state["delivery"] = accepted_proof["delivery"]
+                from trial import save_state
+                save_state(session, state)
         print(json.dumps(state, ensure_ascii=False, indent=2))
         return
     build_kit(args.spec, args.output, browser, args.baseline)
