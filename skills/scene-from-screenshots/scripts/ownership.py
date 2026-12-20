@@ -16,7 +16,9 @@ def ident(value):
 
 def declare(scene):
     config = scene["separation"]
-    require(isinstance(config, dict) and set(config) == {"setting", "families", "inferred_mask"}, "expected setting, families and inferred_mask")
+    fields = {"setting", "families", "inferred_mask"}
+    require(isinstance(config, dict) and fields <= set(config) <= fields|{"receipt"},
+            "expected setting, families, inferred_mask and optional receipt")
     layers = {node["id"]: node for node in scene["layers"]}
     width, height = scene["size"]
     setting, families = config["setting"], config["families"]

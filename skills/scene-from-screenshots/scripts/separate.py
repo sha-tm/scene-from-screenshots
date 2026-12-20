@@ -1,4 +1,5 @@
 """Conservative underpaint and reusable cutouts from coarse screenshot envelopes."""
+import hashlib
 import json
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageMath
@@ -192,6 +193,14 @@ def run(plan, output, *, local, ident):
     result={"status":"draft","setting":"setting.png","inferred_mask":"inferred-mask.png",
             "method":method,"visible_holdout_mae":scores,"inferred_pixels":mask.histogram()[255],
             "note":"Covered setting and matte edges are inferred, not recovered source pixels. Review setting and mattes visually.","cutouts":{}}
+    result["preparation"]={
+        "command":"separate",
+        "size":[w,h],
+        "plan":{"reference":data["reference"],"regions":regions},
+        "reference_rgb_sha256":hashlib.sha256(image.tobytes()).hexdigest(),
+        "inferred_l_sha256":hashlib.sha256(mask.tobytes()).hexdigest(),
+        "setting_rgb_sha256":hashlib.sha256(setting.tobytes()).hexdigest(),
+    }
     for key,(box,art,evidence) in extracted.items():
         x,y,r,b=box
         file=key+"-cutout.png"

@@ -238,7 +238,7 @@ class Kit:
                 raw = scene["separation"]
                 require(isinstance(raw, dict), "Separation inventory must be an object")
                 item["separation"] = {**raw}
-                declare(item)
+                setting, _, owners = declare(item)
                 mask = local(self.src, raw.get("inferred_mask"), {".png"})
                 with Image.open(mask) as img:
                     alpha = img.convert("L")
@@ -248,6 +248,36 @@ class Kit:
                     path = f"proof/{key}--inferred.png"
                     alpha.save(self.out / path)
                     item["separation"]["inferred_mask"] = path
+                if "receipt" in raw:
+                    receipt = local(self.src, raw["receipt"], {".json"})
+                    saved = receipt.read_bytes()
+                    output = json.loads(saved)
+                    details = output.get("preparation") if isinstance(output,dict) else None
+                    recorded_plan = details.get("plan") if isinstance(details,dict) else None
+                    require(isinstance(recorded_plan,dict)
+                            and isinstance(recorded_plan.get("reference"),str)
+                            and bool(recorded_plan["reference"])
+                            and not Path(recorded_plan["reference"]).is_absolute()
+                            and isinstance(recorded_plan.get("regions"),list)
+                            and bool(recorded_plan["regions"]),
+                            f"Separation receipt is missing its preparation plan: {key}")
+                    node = owners[setting]
+                    variants = self.assets[node["asset"]]["variants"]
+                    variant = variants[node.get("variant",next(iter(variants)))]
+                    source = references[(key,"native")][2]
+                    expected = {
+                        "reference_rgb_sha256": hashlib.sha256(source.tobytes()).hexdigest(),
+                        "inferred_l_sha256": hashlib.sha256(alpha.tobytes()).hexdigest(),
+                        "setting_rgb_sha256": hashlib.sha256(rgb(self.out/variant["file"]).tobytes()).hexdigest(),
+                    }
+                    require(isinstance(details,dict) and details.get("command") == "separate"
+                            and details.get("size") == variant["size"] == [w,h]
+                            and not variant["alpha"]
+                            and all(details.get(k) == v for k,v in expected.items()),
+                            f"Separation receipt does not match the reference, mask and setting: {key}")
+                    path = f"proof/{key}--separation-receipt.json"
+                    (self.out/path).write_bytes(saved)
+                    item["separation"]["receipt"] = path
             if views:
                 item["delivery"] = "draft"
             scenes.append(item)
@@ -501,7 +531,11 @@ def capture(out, manifest, refs, executable):
                 proof["views"][f"{key}/{name}"] = result
                 if reference is not None and name == "native" and "separation" in scene:
                     from ownership import audit
-                    proof.setdefault("ownership", {})[key] = audit(page, out, scene, reference, base)
+                    evidence = audit(page, out, scene, reference, base)
+                    if receipt := scene["separation"].get("receipt"):
+                        evidence["preparation_receipt"] = receipt
+                        evidence["files"].append(receipt)
+                    proof.setdefault("ownership", {})[key] = evidence
             proof["checks"][key] = {"image_decode": True, "font_audit": True,
                                     "reflow_tested": scene["layout"] == "responsive"}
         browser.close()
@@ -559,6 +593,8 @@ def resource_paths(manifest, proof):
                  for k in ("render", "reference", "difference") if k in v)
     for row in proof.get("ownership", {}).values():
         paths.update(row["files"])
+    if path := proof.get("source_spec"):
+        paths.add(path)
     return paths
 
 
@@ -620,7 +656,8 @@ def build_kit(spec, out, browser, baseline=None):
     with tempfile.TemporaryDirectory(prefix=".kit-", dir=out.parent) as tmp:
         stage = Path(tmp) / "kit"
         stage.mkdir()
-        manifest, refs = Kit(spec.resolve(), stage).build()
+        builder = Kit(spec.resolve(), stage)
+        manifest, refs = builder.build()
         validate_assets(manifest, refs, stage)
         renderer = SceneHTML(manifest, lambda path: "../" + path, lambda path: resource_uri(stage / path))
         for scene in manifest["scenes"]:
@@ -630,6 +667,8 @@ def build_kit(spec, out, browser, baseline=None):
             gating(proof, json.loads(baseline.read_text(encoding="utf-8")))
         if "delivery" in proof:
             manifest["delivery"] = proof["delivery"]
+            proof["source_spec"] = "scene-spec.json"
+            write_json(stage / proof["source_spec"], builder.data)
         write_json(stage / "manifest.json", manifest)
         write_json(stage / "proof.json", proof)
         (stage / "index.html").write_text(demo(manifest, proof, stage), encoding="utf-8")

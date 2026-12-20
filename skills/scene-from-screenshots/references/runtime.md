@@ -381,3 +381,44 @@ fails ownership even when the combined scene matches exactly. A renderer
 cannot judge every ghost or background halo; a draft needs independent visual
 review before acceptance. `KIT archive kit review.zip --draft` explicitly
 exports the unapproved screenshot kit.
+
+## Handoff gate
+
+Run this loop before handing off (not as a suggestion for the next turn):
+
+1. **Freeze.** Keep original screenshots byte-identical. Record the runtime
+   revision and Chromium version; save the first native proof. Do not compare
+   different references, viewport sizes or engines.
+2. **Inspect.** Examine actual native imagery, not just status flags. Setting
+   only must show no foreground or recognizable ghosts. A panel-only view must
+   show its authored shell and live labels, not its portrait or fragments.
+   Hide or move the portrait and inspect its old footprint. Read the
+   source-edge overlay and both neutral mattes at native scale; a missing rim,
+   abrupt cut or halo is evidence against the cutout, not permission to hide it.
+3. **Repair once, then decide.** Repair the failed layer, not the whole scene:
+   rebuild a baked panel shell with an independent CSS/slice primitive; narrow
+   a coarse trimap or mark a supported hole; constrain an overbroad wipe to the
+   occupied envelope. Without clean same-surface support, leave the named
+   setting region inferred and unresolved. Compare with
+   `KIT build fix.json new-kit --baseline first-kit/proof.json` and inspect the
+   same isolated views again. Keep the repair only if it resolves the named
+   visual failure, regresses no native view, and preserves unrelated paint.
+   Otherwise keep the prior bytes as draft or leave the failed layer
+   unresolved; never present a rejected starter as ready.
+4. **Record and deliver.** Save a short handoff with the actual commands used
+   (including install, separation if used, baseline, repair/check and export),
+   input/output paths and per-view before/after scores. For each failed check
+   name the layer, evidence file, keep/revert/unresolved decision and blocker.
+   Include the editable spec and the source inputs it needs, offline demo,
+   proof, and any preparation plan/receipt. A control instead of a real
+   screenshot and an inferred fill instead of true setting must be labeled.
+
+Screenshot archives carry `scene-spec.json` as an authored spec snapshot;
+keep its project inputs alongside it for reruns. If the setting comes from
+`separate`, reference its emitted JSON as `separation.receipt`, e.g.
+`"receipt":"separated/separation.json"`. The kit checks its recorded native
+reference, mask and setting pixels against the chosen assets and includes
+the receipt with the proof. This checks the recorded decoded pixel IDs and
+opaque setting, not command execution, plan authenticity, visual approval
+or cutout identity. If the setting was authored
+instead, say so and do not claim the command ran.

@@ -3,9 +3,9 @@ name: scene-from-screenshots
 description: Rebuild webpage or game screenshots as reusable web components and an offline review demo.
 ---
 
-Deliver an editable kit and demo, not a flattened match. Use screenshots only; don't inspect original pages or source.
+Use local screenshots only. Deliver an editable kit, not a flattened match.
 
-1. Read [runtime.md](references/runtime.md); use the installed CLI and doctor, or run `python3 scripts/install.py` here first.
-2. Inventory scenery and every removable family: figures, frames, panels, controls, text. Use `separate` with coarse envelopes to propose independent cutouts and setting-only underpaint; use a narrow trimap for soft figures. Mark covered paint as inferred. Keep text live; don't bake figures or chrome into the setting or whole panels into cutouts.
-3. Build from the editable spec. Fit layout, assets and live typography mechanically with bounded Chromium trials. Audit the accepted fit: exact combined pixels do not prove ownership. Inspect Setting only (not UI off), hide/move families, isolate panels, and check source edge overlays and black/white mattes; reject ghosts and halos.
-4. Deliver the editable kit, offline demo, native diff, and ownership evidence. Name missing proof and label uncertain results draft; keep screenshots private. Use `archive --draft` pending independent review. Don't claim a hidden pixel was recovered or a draft is complete.
+1. Read [runtime.md](references/runtime.md), especially **Handoff gate**. Run the installed CLI and doctor. Freeze the original bytes and native views; retain a first render as the baseline.
+2. Inventory every foreground family. Keep text live and author panel shells separately from portraits and labels. Use coarse `separate` envelopes and supported trimaps, not painted copies of hidden art. Label covered setting as inferred. Keep the plan and emitted receipt.
+3. In the same turn, inspect native diffs, Setting only, panel-only/hidden/moved owners, and cutouts over the source and black/white. A matched composite alone is not a pass. If a repairable check fails, make one targeted correction, rerun from the same inputs, and keep it only if the failed check improves without native or unrelated-paint regression. Do not retry unsupported hidden scenery.
+4. Return the best eligible draft with its editable inputs, offline demo, proofs, and keep/revert/unresolved reasons. Name missing proof or a specific failed layer; never promote an exact-looking bake. Use `archive --draft`; the kit remains draft pending independent visual review. Keep references private.
