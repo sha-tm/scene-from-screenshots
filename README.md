@@ -36,9 +36,6 @@ cannot create an environment. A minimal Linux image may also need Chromium
 system libraries before installation; see
 [Playwright's Linux dependency instructions](https://playwright.dev/python/docs/browsers#install-system-dependencies).
 Those distribution-level packages may require administrator access.
-If the browser download is blocked, rerun with
-`--browser /path/to/chromium` to use an existing compatible Chromium executable
-(the Python dependencies still need PyPI on a fresh install).
 
 To update or repair, rerun the installer in the same repository with the same
 options. To uninstall the default installation, remove
@@ -47,13 +44,22 @@ them. Installation does not edit your shell config. Use `--venv /your/path`
 to install elsewhere; remove that environment instead if you dedicated it to
 this tool.
 
-**Optional agent integration.** Only if you want an agent to discover the skill,
-add `--skills-dir /path/to/agent/skills` (for example
-`${CODEX_HOME:-$HOME/.codex}/skills`). Restart the agent or start a new session.
-The installer will not overwrite an existing discovery copy; remove or move the
-old copy before reinstalling with that option. No agent setup is needed for the
-launcher, builds, or reviews. The old `scene-destruct` entry in this repo points
+For a custom discovery folder, use `--skills-dir /path/to/agent/skills`.
+It leaves existing copies untouched. The old `scene-destruct` entry points
 at the same workflow.
+
+### Browser troubleshooting
+
+If Playwright's download fails, rerun the same installer with
+`--browser "/absolute/path/to/chromium"` using a compatible local executable.
+If none is installed and downloads are allowed, use the four-part version
+printed by Playwright. In Google's
+[Chrome for Testing manifest](https://github.com/GoogleChromeLabs/chrome-for-testing#json-api-endpoints)
+at `https://googlechromelabs.github.io/chrome-for-testing/VERSION.json`, choose
+the Chrome Headless Shell for your OS and CPU. Download the listed ZIP to
+scratch, unpack it, check `--version`, then retry with `--browser`. Report any
+remaining setup error separately from missing screenshots. Python dependencies
+still need PyPI on a fresh install.
 
 ## First offline demo
 
