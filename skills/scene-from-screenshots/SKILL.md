@@ -1,11 +1,11 @@
 ---
 name: scene-from-screenshots
-description: Turn screenshots into a reusable web resource kit and an interactive review demo; supports screenshot-only webpage and game UI reconstruction.
+description: Rebuild webpage or game screenshots as reusable web components and an offline review demo.
 ---
 
-Deliver a usable kit and a demo, not just a matching image. Screenshots alone must suffice. Do not inspect the original page, DOM, or CSS in screenshot-only mode. Use extra files only if the requester supplies them for this build.
+Deliver an editable kit and demo, not a flattened match. Use screenshots only unless the requester supplies extra inputs. Do not inspect original pages or source.
 
-1. Read [runtime.md](references/runtime.md). Run the provided installer and doctor; reuse the runtime, never rewrite its extraction, rendering, proof, or demo code.
-2. Author the scene spec: register native references, separate paint-order layers, keep text live and bundle licensed fonts. Define shared components and slots once; bind nested/scaled art to one asset ID. Prefer responsive CSS for webpages and fixed stages for scene art. Use the fewest useful slices. Never ship a flattened reference as the scene. Flag inferred or hidden pixels.
-3. Build, inspect the assembled demo and its diff, then isolate cutouts on black and white. Test an asset swap, text edit, and replay/reset; inspect unintended changes. Iterate against the same Chromium DPR1 baseline. Only zero changed pixels is pixel-perfect; distinguish tested widths from guesses.
-4. Give the requester the demo and usable files (assembly, assets, fonts, manifest, proof). Lead with what they can inspect or swap and disclose approximations. Verify the delivery opens; do not publish their references publicly without approval.
+1. Read [runtime.md](references/runtime.md). Use the installed CLI and doctor, or run `python3 scripts/install.py` here first. No agent host is required by the CLI.
+2. Judge layers, shared slots, decorative surfaces and uncertain regions. Register native references; use responsive web layout or fixed game stages. Keep words live, bundle licensed faces, share reusable assets and minimize slices.
+3. Run bounded geometry and live typography trials. Fit face, weight, tracking, word space and placement by Chromium diff; preserve measurable stroke weight. Use `trial --graphic-fit` for nearby art, decoration groups or coarse art windows. The tool finds, ranks and isolates transparent artwork, emits editable assets and proof, and abstains when ink or backdrop is uncertain. Don't supply hand-cut pixel masks, source files or flattened substitutes.
+4. Verify native Chromium DPR1 diffs, black/white cutouts, offline demo, text edits, swaps, replay/reset and downloads at tested widths. Keep non-regressing gains only; zero changed pixels is pixel-perfect. Deliver the demo, assembly, assets, fonts, manifest and proof; disclose approximations or untested cases and keep references private unless authorized.

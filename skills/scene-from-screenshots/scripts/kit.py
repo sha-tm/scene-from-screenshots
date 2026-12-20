@@ -143,6 +143,16 @@ class Kit:
             shutil.copyfile(src, self.out / dest)
             shutil.copyfile(lic, self.out / destlic)
             self.fonts[key] = {"file": dest, "license": destlic, "weight": weight}
+            if "sha256" in entry:
+                require(hashlib.sha256(src.read_bytes()).hexdigest()==entry["sha256"],
+                        f"Bundled font identity changed: {key}")
+                ps=entry.get("postscript")
+                require(isinstance(ps,str) and 0<len(ps)<=160,"Missing physical font identity")
+                axes=entry.get("axes") or {}
+                require(isinstance(axes,dict) and len(axes)<=8 and
+                        all(re.fullmatch(r"[A-Za-z0-9]{4}",k) and type(v) in {int,float}
+                            and abs(v)<=10000 for k,v in axes.items()),"Invalid verified font axes")
+                self.fonts[key].update(sha256=entry["sha256"],postscript=ps,axes=axes)
         shutil.copyfile(HERE / "scene.css", self.out / "scene.css")
         if self.data.get("css"):
             shutil.copyfile(local(self.src, self.data["css"], {".css"}), self.out / "theme.css")
@@ -257,7 +267,7 @@ class SceneHTML:
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'self' file: data: 'unsafe-inline'; font-src data:">
 <title>{esc(scene["title"])}</title><link rel="stylesheet" href="{esc(self.url("scene.css"))}"><style>{self.font_css}</style>
 <link rel="stylesheet" href="{esc(self.url("theme.css"))}">
-<main class="scene {layout}" style="{frame};background:{color(scene["background"])}">{markup}</main></html>'''
+<main class="scene {layout}" data-scene="{ident(scene['id'])}" style="{frame};background:{color(scene["background"])}">{markup}</main></html>'''
 
     def render(self, nodes, prefix=""):
         parts = []
@@ -309,11 +319,63 @@ class SceneHTML:
                 require(not content and "asset" not in n, "Live text has no image or children")
                 if kind == "button":
                     attrs += ['type="button"']
-                if "font" in n:
+                if n.get("font"):
                     font = ident(n["font"])
                     style += [f"font-family:kit-{font},sans-serif;font-weight:{self.fonts[font]['weight']}"]
                     attrs += [f'data-font="kit-{font}"']
+                    postscript=self.fonts[font].get("postscript")
+                    if postscript:
+                        attrs.append(f'data-font-postscript="{esc(postscript)}"')
+                        axes=self.fonts[font].get("axes") or {}
+                        if axes:
+                            decl=", ".join(f'"{k}" {v}' for k,v in sorted(axes.items()))
+                            style.append(f"font-optical-sizing:none;font-variation-settings:{decl}")
+                typography=n.get("typography")
+                tx=ty=0
+                if typography is not None:
+                    require(isinstance(typography,dict) and set(typography) <= {"size","leading","x","y","align","tracking","word_spacing","ink"},
+                            "Invalid live typography properties")
+                    style.append("font-synthesis:none")
+                    if "ink" in typography:
+                        style.append(f"color:{color(typography['ink'])}")
+                    for key,prop in (("size","font-size"),("leading","line-height")):
+                        if key in typography:
+                            value=typography[key]
+                            require(type(value) in {int,float} and 1 <= value <= 300,
+                                    "Invalid live typography size or line height")
+                            style.append(f"{prop}:{value}px")
+                    for key,prop in (("tracking","letter-spacing"),("word_spacing","word-spacing")):
+                        if key in typography:
+                            value=typography[key]
+                            require(type(value) in {int,float} and -48 <= value <= 48,
+                                    "Invalid live typography spacing in CSS pixels")
+                            style.append(f"{prop}:{value}px")
+                    if "align" in typography:
+                        align=typography["align"]
+                        require(align in {"left","center","right"},"Invalid live typography alignment")
+                        justify={"left":"flex-start","center":"center","right":"flex-end"}[align]
+                        style.extend((f"text-align:{align}",f"justify-content:{justify}"))
+                    tx,ty=typography.get("x",0),typography.get("y",0)
+                    require(type(tx) in {int,float} and type(ty) in {int,float} and abs(tx)<=24 and abs(ty)<=24,
+                            "Invalid live typography offset")
                 content = esc(n["text"])
+                reserve=n.get("visual_space")
+                if reserve:
+                    attrs.append('data-graphic-space="true"')
+                    width = reserve.get("width")
+                    side = reserve.get("side")
+                    require(type(width) in {int,float} and 0 < width <= 96 and side in {"left","right"},
+                            "Invalid visual spacer for live text")
+                    spacer = '<span aria-hidden="true" style="display:inline-block;width:' + str(width) + 'px"></span>'
+                    shift = reserve.get("shift",0)
+                    require(type(shift) is int and abs(shift) <= 24, "Invalid visual label alignment")
+                    tx+=shift
+                    # Keep no-op typography byte-equivalent to the prior renderer.
+                    offset = f' style="position:relative;left:{tx}px' + (f';top:{ty}px' if ty else '') + '"' if tx or ty else ""
+                    label = f'<span data-live-label{offset}>{content}</span>'
+                    content = '<span>' + (spacer+label if side == "left" else label+spacer) + '</span>'
+                elif tx or ty:
+                    content = f'<span data-live-label style="position:relative;left:{tx}px;top:{ty}px">{content}</span>'
             else:
                 require(kind in {"group", "slice"} and (kind == "slice" or "asset" not in n),
                         f"Unsupported layer: {kind}")
@@ -390,7 +452,7 @@ def capture(out, manifest, refs, executable):
                 width = page.evaluate("document.documentElement.scrollWidth")
                 require(scene["layout"] == "fixed" or width <= w, f"Horizontal overflow in {key}/{name}: {width}px")
                 rows = page.locator("[data-font]").evaluate_all("""nodes => nodes.map(n => ({
-                    id:n.dataset.layer, family:n.dataset.font, text:n.textContent.trim()
+                    id:n.dataset.layer, family:n.dataset.font, postscript:n.dataset.fontPostscript, text:n.textContent.trim()
                 })).filter(n => n.text)""")
                 root = cdp.send("DOM.getDocument")["root"]["nodeId"]
                 faces = {}
@@ -401,7 +463,8 @@ def capture(out, manifest, refs, executable):
                     loaded = page.evaluate("(family) => [...document.fonts].some(f => f.family === family && f.status === 'loaded')",
                                            row["family"])
                     require(loaded and faces[row["id"]] and
-                            all(f["isCustomFont"] for f in faces[row["id"]]),
+                            all(f["isCustomFont"] and (not row.get("postscript") or
+                                f.get("postScriptName")==row["postscript"]) for f in faces[row["id"]]),
                             f"Bundled font did not cover {key}/{name}/{row['id']}")
                 base = f"proof/{key}--{name}"
                 swaps = check_variants(page, manifest["assets"])
@@ -513,6 +576,28 @@ def archive(out, dest, manifest, proof):
         staged.rename(dest)
 
 
+def build_kit(spec, out, browser, baseline=None):
+    out = out.resolve()
+    require(not out.exists(), "Output directory must not already exist")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".kit-", dir=out.parent) as tmp:
+        stage = Path(tmp) / "kit"
+        stage.mkdir()
+        manifest, refs = Kit(spec.resolve(), stage).build()
+        validate_assets(manifest, refs, stage)
+        renderer = SceneHTML(manifest, lambda path: "../" + path, lambda path: resource_uri(stage / path))
+        for scene in manifest["scenes"]:
+            (stage / f"scenes/{scene['id']}.html").write_text(renderer.page(scene), encoding="utf-8")
+        proof = capture(stage, manifest, refs, browser)
+        if baseline:
+            gating(proof, json.loads(baseline.read_text(encoding="utf-8")))
+        write_json(stage / "manifest.json", manifest)
+        write_json(stage / "proof.json", proof)
+        (stage / "index.html").write_text(demo(manifest, proof, stage), encoding="utf-8")
+        stage.rename(out)
+    return manifest, proof
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", help="Existing Chromium executable instead of pinned browser")
@@ -522,15 +607,45 @@ def main():
     b.add_argument("output", type=Path, help="New directory for the portable kit")
     b.add_argument("--baseline", type=Path, help="Previous proof.json; reject regressions")
     commands.add_parser("doctor", help="Check if the installed Chromium can run")
+    fonts = commands.add_parser("fonts", help="Inspect trusted system and portable font candidates")
+    fonts.add_argument("family")
+    fonts.add_argument("--weight", type=int, default=400)
+    fonts.add_argument("--width", type=int, choices=range(1,10), default=5)
+    fonts.add_argument("--text", default="")
+    fonts.add_argument("--install", action="store_true", help="Explicitly prepare missing licensed font files from pinned upstream sources")
+    fonts.add_argument("--cache", type=Path, default=Path.home()/".cache"/"scene-kit"/"fonts")
     z = commands.add_parser("archive", help="Bundle a previously built kit")
     z.add_argument("kit", type=Path)
     z.add_argument("output", type=Path)
     p = commands.add_parser("preview", help="Export a single-file review demo from a built kit")
     p.add_argument("kit", type=Path)
     p.add_argument("output", type=Path)
+    f = commands.add_parser("fit", help="Fit an authored fixed layer's position and verify in Chromium")
+    f.add_argument("spec", type=Path)
+    f.add_argument("output", type=Path, help="New candidate spec beside the input")
+    f.add_argument("--scene", help="Limit search to one scene")
+    f.add_argument("--layer", help="Explicit layer path; omit to find a candidate automatically")
+    f.add_argument("--radius", type=int, help="Search radius in CSS pixels (default: 8 automatic, 40 explicit; maximum 48)")
+    t = commands.add_parser("trial", help="Build and evaluate one bounded, screenshot-backed candidate")
+    t.add_argument("spec", type=Path)
+    t.add_argument("session", type=Path)
+    mode = t.add_mutually_exclusive_group()
+    mode.add_argument("--auto-fit", action="store_true", help="Run bounded automatic geometry passes")
+    mode.add_argument("--shared-fit", action="store_true", help="Fit declared shared component geometry")
+    mode.add_argument("--graphic-fit", action="store_true", help="Recover isolated screenshot graphics near editable labels")
+    t.add_argument("--type-fit", action="store_true", help="Fit declared live typography before optional graphic fitting")
+    t.add_argument("--font-cache", type=Path, help="Enable offline preverified font_lookup candidates during --type-fit")
     args = parser.parse_args()
     os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(Path(sys.prefix) / ".browsers"))
     browser = str(Path(args.browser).resolve()) if args.browser else None
+    if args.command == "fonts":
+        from font_registry import inspect,prepare
+        installed=prepare(args.family,args.weight,args.width,args.text,args.cache) if args.install else None
+        found=inspect(args.family,args.weight,args.width,args.text,args.cache,browser)
+        if installed is not None:
+            found["prepared"]=installed
+        print(json.dumps(found,indent=2))
+        return
     if args.command == "doctor":
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
@@ -550,25 +665,67 @@ def main():
             with args.output.open("x", encoding="utf-8") as file:
                 file.write(content)
         return
-    out = args.output.resolve()
-    require(not out.exists(), "Output directory must not already exist")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".kit-", dir=out.parent) as tmp:
-        stage = Path(tmp) / "kit"
-        stage.mkdir()
-        manifest, refs = Kit(args.spec.resolve(), stage).build()
-        validate_assets(manifest, refs, stage)
-        renderer = SceneHTML(manifest, lambda path: "../" + path, lambda path: resource_uri(stage / path))
-        for scene in manifest["scenes"]:
-            (stage / f"scenes/{scene['id']}.html").write_text(renderer.page(scene), encoding="utf-8")
-        proof = capture(stage, manifest, refs, browser)
-        if args.baseline:
-            gating(proof, json.loads(args.baseline.read_text(encoding="utf-8")))
-        write_json(stage / "manifest.json", manifest)
-        write_json(stage / "proof.json", proof)
-        (stage / "index.html").write_text(demo(manifest, proof, stage), encoding="utf-8")
-        stage.rename(out)
-    print(out / "index.html")
+    if args.command == "fit":
+        args.radius = args.radius if args.radius is not None else (40 if args.layer else 8)
+        from geometry import run_fit
+        print(json.dumps(run_fit(args, browser, build=build_kit, gate=gating), indent=2))
+        return
+    if args.command == "trial":
+        from trial import run_auto_trial, run_trial
+        spec, session = args.spec.resolve(), args.session.resolve()
+        services = dict(build=build_kit, gate=gating, preview=demo)
+        lookup=None
+        if args.font_cache:
+            require(args.type_fit,"--font-cache requires --type-fit")
+            from font_registry import stage
+            spec,lookup=stage(spec,args.font_cache)
+        if args.type_fit:
+            require(not (args.auto_fit or args.shared_fit), "Run alignment and typography in separate trials")
+            from type_fit import run_type_trial
+
+            def renderer(manifest, kit):
+                return SceneHTML(manifest, lambda path: "../"+path, lambda path: resource_uri(kit/path))
+
+            if args.graphic_fit:
+                from graphic_fit import run_graphic_trial
+                from trial import save_state
+                require(not session.exists() or not any(session.iterdir()), "Choose an empty stacked trial session")
+                typed = run_type_trial(spec, session/"typography", browser, renderer=renderer, **services)
+                state = {"typography":typed, "accepted":None}
+                if typed["accepted"]:
+                    accepted_spec=spec.parent/typed["type_fit"]["accepted_spec"]
+                    graphics=run_graphic_trial(accepted_spec,session/"graphics",browser,**services)
+                    state["graphics"]=graphics
+                    accepted,stage=(graphics["accepted"],"graphics") if graphics["accepted"] else (typed["accepted"],"typography")
+                    state["accepted"]={k: stage+"/"+v for k,v in accepted.items()}
+                save_state(session,state)
+            else:
+                state = run_type_trial(spec,session,browser,renderer=renderer,**services)
+        elif args.auto_fit:
+            from geometry import run_fit
+
+            def fit(current, output):
+                return run_fit(argparse.Namespace(spec=current, output=output, scene=None,
+                                                  layer=None, radius=8),
+                               browser, build=build_kit, gate=gating)
+
+            state = run_auto_trial(spec, session, browser, fit=fit, **services)
+        elif args.shared_fit:
+            from shared_trial import run_shared_trial
+            state = run_shared_trial(spec, session, browser, **services)
+        elif args.graphic_fit:
+            from graphic_fit import run_graphic_trial
+            state = run_graphic_trial(spec, session, browser, **services)
+        else:
+            state = run_trial(spec, session, browser, **services)
+        if lookup is not None:
+            from trial import save_state
+            state["font_lookup"]=lookup
+            save_state(session,state)
+        print(json.dumps(state, ensure_ascii=False, indent=2))
+        return
+    build_kit(args.spec, args.output, browser, args.baseline)
+    print(args.output.resolve() / "index.html")
 
 
 if __name__ == "__main__":

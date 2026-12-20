@@ -96,3 +96,237 @@ is passed to retain the sample kit for inspection.
 Use sRGB reference exports for meaningful RGB comparisons. The baseline also
 locks OS and CPU architecture; use the same installed system fonts when the
 scene relies on one. Prefer bundled fonts for measurement.
+
+## Bounded geometry and review loop
+
+Use `KIT trial SPEC NEW_SESSION --auto-fit` for one unattended alignment run.
+It records the initial verified demo and then makes up to three mechanical
+passes. It stops at exact, no safe improvement, rejection, or the budget.
+`trial.json` identifies the retained portable kit, offline preview, and
+`automatic_fit.accepted_spec` beside the input. Fitted specs are written only
+as separate files; unrelated project files and the original stay unchanged.
+Use the steps below when iterating an authored candidate or investigating one
+specific component.
+
+1. Run `KIT trial SPEC SESSION` to record a reproducible baseline and open its
+   offline demo at 390px. Every scene in a trial needs a native screenshot.
+2. Run `KIT fit SPEC NEW_SPEC` to search authored fixed-position UI/art/text
+   automatically. It tries up to 12 high-error layers per eligible scene,
+   at most four scenes per invocation, and at most 12 Chromium-tested
+   translations per layer. Auto fitting skips scenery and responsive scenes.
+   Use `--scene ID` to narrow search, or add `--layer parent/child` for a known
+   fixed layer. Defaults are 8 CSS px automatic and 40 px explicit (maximum 48).
+   Moves must improve native error without regressing any reference view.
+   It verifies the hidden scene is pixel-identical before and after each
+   accepted move, protecting unrelated pixels even with overlap or clipping.
+3. On `improved`, run `KIT trial NEW_SPEC SESSION` against that same baseline.
+   On `unchanged`, keep the accepted spec. Read `SESSION/trial.json` and
+   stop on an exact match, two non-improvements, or four total trial attempts.
+   A rejected or tied candidate never displaces the accepted kit.
+4. Open the accepted review. Positional accuracy does not grade matte quality,
+   reconstruct hidden artwork, or prove that component boundaries are useful.
+
+The input spec is never edited. Choose a new output file beside it so asset
+paths stay relative. Translation fitting does not change size, restyle text,
+or modify responsive layout.
+
+## Shared fixed-component fitting
+
+Use `KIT trial SPEC NEW_SESSION --shared-fit` when you can identify a repeated
+fixed component from screenshots. Keep the existing spec boxes as the baseline;
+this feature searches deltas, not an absolute common size. Add a top-level
+`fit_groups` array:
+
+```json
+[
+  {
+    "id": "reward-grid",
+    "shared": ["width", "height", "gap_x", "gap_y", "inset_x", "inset_y"],
+    "instances": [
+      {"scene":"garden","layer":"rewards/tile-a","column":0,"row":0,"inset":"label"},
+      {"scene":"garden","layer":"rewards/tile-b","column":1,"row":0,"inset":"label"},
+      {"scene":"temple","layer":"rewards/tile-a","column":0,"row":0,"inset":"label"}
+    ]
+  }
+]
+```
+
+- Choose only needed dimensions. Every member is a directly authored,
+  explicitly boxed layer or component instance in a reference-backed fixed
+  scene. Grid indices start at zero and default to zero. A gap delta moves by
+  `column × gap_x` / `row × gap_y`; each scene also has its own x/y anchor.
+- Width and height resize the outer box using its existing CSS or slices.
+  They do not rescale/repaint art or automatically change fixed child boxes.
+  For inset axes, `inset` is a relative path to an explicitly boxed authored
+  descendant or child in a component definition. Include every instance that
+  uses an edited definition; undeclared changes fail the rebuild check.
+- Each parameter/anchor coordinate is bounded to ±4 CSS pixels. Up to three
+  groups, 24 members and eight reference-backed captures per group. Masked
+  crop matching ranks up to 360 shared proposals; Chromium checks up to 28
+  shortlisted vectors per group. The shortlist is heuristic, not exhaustive.
+- A candidate must improve total RGB error without increasing MAE or exact
+  changed-pixel count in any view. Hiding the declared roots before/after
+  must leave identical pixels; final rebuilt frames must match the verified
+  frames. All undeclared boxes/content must stay unchanged.
+- See `SESSION/trial.json` for `shared_fit` (baseline/final metrics, accepted
+  spec and per-group decisions) and `accepted` (verified offline demo/kit).
+  No safe gain is a legitimate result: the baseline is retained. The demo
+  opens both views at 390px (fixed scenes scale, not reflow).
+
+## Graphics near live text
+
+If a text or inset pass stalls, ask whether the screenshot shows a separate
+graphic rather than another character. Run `KIT trial SPEC NEW_SESSION
+--graphic-fit` on the accepted draft. The fitter looks near live labels in
+fixed reference views, isolates compact, bounded foreground evidence and
+infers transparent edges against a clear local backdrop. Nearby words stay
+live and buttons keep their names and click targets. The same logical slot
+shares one asset ID across scenes; repeat crops deduplicate and differences
+stay as variants. It does not need the original page, its fonts, or its code.
+
+For ambiguity, an optional top-level `graphic_hints` entry can specify
+`scene`, `layer`, `side`, a small native `region: [x,y,w,h]`, and an `asset`
+name. An added `placeholder` must be a single symbol separated from live
+words. Optional `text` must agree with the words that stay live. A standalone
+noninteractive symbol takes an informative `alt`; paired decorative art has
+empty alt. A hint narrows the search, not its evidence or regression checks.
+
+The trial records native reference metrics, accepted separate PNGs and any
+unresolved candidates. Reject rectangular backdrop copies, clipped or dirty
+edges, and any change to unrelated pixels. Chromium must show no regression
+in any reference view and the offline review must open. A no-op is expected
+where true text, touching ink, shadow, texture or an unclear backdrop makes
+a reusable matte unreliable. The pass does not classify all possible text
+and art or infer invisible pixels.
+
+## Live typography fitting
+
+`KIT trial SPEC NEW_SESSION --type-fit` fixes text mechanically before
+considering graphic extraction. Use only fonts included in the spec’s
+`fonts` map with their licenses. Each font ID names a real physical face
+with an authored numeric weight; include alternate weights as separate IDs.
+The fitter does not download fonts, infer an exact proprietary font from a
+screenshot, or accept synthetic bold or missing-glyph fallback.
+
+Declare `type_groups` alongside the scenes:
+
+```json
+[
+  {
+    "id": "headlines",
+    "instances": [{"scene":"desktop","layer":"headline"},{"scene":"mobile","layer":"headline"}],
+    "fonts": ["copy-regular","copy-semibold","copy-bold"],
+    "alignments": ["left","center"]
+  }
+]
+```
+
+Members are authored live text or buttons in fixed reference views. Typeface
+and offsets are shared per group; size/leading, `letter-spacing` (tracking) and
+`word-spacing` changes start from each member’s own browser-computed CSS
+pixels, including fractional input. The fitter keeps these separate. Group
+only blocks intended to share corrections. Too-short strings are
+inconclusive for tracking, and labels without interword spaces skip word
+spacing. Use `allow_wrap: true` only if different break positions are
+acceptable, without clipping.
+Words, semantics, outer boxes and unrelated paint stay locked. A browser
+font coverage check rejects any face rendered using fallback glyphs.
+
+A bounded search tests face, size and fractional spacing in clipped Chromium
+paint templates. When the signal is clear, the first visible glyph anchors a
+comparison with the second and later glyphs; after within-word drift, a
+separate next-word residual can suggest word spacing. Those are proposals,
+not independent glyph transforms or evidence that a font file was identified.
+The fallback searches the full text even if glyph matching is inconclusive.
+Reused font-coverage checks and small placement templates keep the search
+bounded; finalists are scored again in every full Chromium view. An early
+incumbent in `trial.json` is browser-verified, not yet the accepted offline
+kit. On confidently flat backgrounds, measured stroke
+coverage must not worsen, even if a thinner render lowers RGB error. When
+source ink cannot be isolated, weight is marked unverified rather than
+claimed as a match. The accepted spec and offline demo must independently
+reproduce the approved pixels without regression. Read `type_fit` in
+`trial.json` for face/weight, attempts, full-view MAE, and before/after scores
+inside the changed typography footprint. A no-op is a valid result, not a
+claim that no better font exists. With both `--type-fit --graphic-fit`, the
+graphics stage starts from the verified best typography spec.
+
+### Accuracy polish: solid ink and phase
+
+On a verified matching flat backdrop, repeated solid native ink pixels from
+independent positions may propose a plain live CSS text color. Mixed ink,
+overlays, clipping, a different backdrop or insufficient core pixels make
+it uncertain and leave color alone. This pass never alters the backdrop,
+copies a reference patch or claims to recover a proprietary source font.
+Nearby fractional placement phases may be rescored with the same full-view
+proof. A candidate may produce exactly the same pixels at more than one
+phase; the result proves the tested pixels rather than unique source CSS.
+One-level channel differences still count as changed pixels.
+
+### Optional portable font lookup
+
+`kit.py fonts "Google Sans" --text "Editable title"` lists exact physical
+host faces and independently pinned redistributable candidates. `fonts auto`
+resolves the fixed 20 downloaded-font names in prevalence order; the first-choice body/platform probes remain a separate baseline list. Host aliases and substitutes are
+not exact faces; system-only candidates are not copied into a kit. The two
+October 2026 popularity lists in `font-registry.json` distinguish 556
+first-choice body values from 566 homepages' downloaded-font observations.
+The separate mock ranks use neutral shaped glyph contours, advances and
+vertical metrics, not captures or source files from the site being recreated.
+A close mock remains an approximation, even if a particular label matches.
+
+To prepare a former cache miss explicitly, run `kit.py fonts FAMILY --install
+--cache DIR`. Normal lookup and rendering do not fetch fonts. Preparation
+checks the installed face first. It otherwise verifies pins for official
+source/notice bytes and the lossless prepared font. You can also prefill the
+cache offline with the exact `ID.woff` or `ID.woff2` and `ID-license.txt`.
+A system-only face does not make an offline kit portable. Unknown names,
+unavailable versions, missing glyphs, or mismatched checksums never fall back
+under the requested identity.
+
+Add `"font_lookup":{"family":"Google Sans","weight":400,"width":5}` to
+a type group (or `"family":"auto"`), preserve its authored candidate list,
+and run `kit.py trial … --type-fit --font-cache DIR`. At most three new
+eligible faces per group, within the six-face limit, are offered to existing
+Chromium gates. A fresh build verifies the pinned identity as actually
+rendered; configured valid variable axes are explicit. The report distinguishes
+exact-family candidates from measured neighbors. This is opt-in candidate
+selection, not a promise of an exact match.
+
+### Discover missing decorative art
+
+Use the same `kit.py trial INPUT OUT --graphic-fit` path. Label-adjacent
+discovery still runs without hints. Away from labels, the runtime also scans
+existing fixed `kind: "group", role: "decoration"` surfaces without any
+per-icon hints. Open a coarse window for an unclassified decorative surface:
+
+```json
+{"residual_regions":[{"scene":"scene-main","id":"toolbar-art","box":[24,16,240,92],"purpose":"art"}]}
+```
+
+Describe intent and group larger surfaces; do not trace the desired icon.
+The search finds separate residual components and ranks their rendered
+RGB gain, reusing byte-identical transparent assets across scenes. It
+rejects overlap with known live text, controls and foreground artwork,
+aligned text-like marks, dubious edges and busy underlays. Unhinted
+decoration groups require chromatic evidence; monochrome marks may need
+explicit art intent. This isn't OCR or a guarantee about untranscribed
+marks: leave uncertain text unresolved and put it back as live text.
+
+An accepted attempt must improve its fixed native Chromium reference,
+regress no view and change no unrelated pixels. The receipt gives the
+asset ID/variant, native box, actual crop metrics and an inferred-alpha
+sheet (reference, before, after, diff, black, white); use the offline
+demo's Paint order, Matte, variant swap and text-edit controls to review.
+A single screenshot cannot prove hidden background or uniquely determine
+edge alpha. No rectangular source replay is added to the kit.
+
+Byte-identical cutouts share an asset without a new render. A possible pair
+across distinct quiet backgrounds can instead produce one joint matte: the
+runtime checks aligned silhouettes and compatible opaque detail, then measures
+Chromium's byte blending against the two known fills. At most one such pair
+gets a fresh browser comparison after both standalone placements pass.
+A pixel-identical replacement may be kept to remove the duplicate. Each shared placement must match
+or beat its independently rendered matte in RGB error and changed pixels,
+in addition to the full-frame gates. Otherwise the independent assets remain.
+Near duplicates, ambiguous alignments and textured underlays are not collapsed.

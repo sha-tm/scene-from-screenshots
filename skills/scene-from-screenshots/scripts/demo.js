@@ -17,6 +17,7 @@ const option = (parent, value, label) => {
   node.value = value;
   parent.append(node);
 };
+const liveText = node => node?.querySelector("[data-live-label]") || node;
 const nodes = () => [...(frame.contentDocument?.querySelectorAll("[data-layer]") || [])];
 function stop() {
   clearInterval(timer);
@@ -43,7 +44,7 @@ function draw() {
       bindAsset(node, sceneAsset(file));
     }
     const original = node.dataset.originalText;
-    if (original !== undefined) node.textContent = edits.get(scene.id + "/" + key) ?? original;
+    if (original !== undefined) liveText(node).textContent = edits.get(scene.id + "/" + key) ?? original;
   }
 }
 function resize() {
@@ -119,7 +120,7 @@ frame.addEventListener("load", () => {
   for (const node of nodes()) {
     const name = node.dataset.layer;
     option(layer, name, name + (node.dataset.asset ? " · " + node.dataset.asset : ""));
-    if (["text", "button"].includes(node.dataset.kind)) node.dataset.originalText = node.textContent;
+    if (["text", "button"].includes(node.dataset.kind)) node.dataset.originalText = liveText(node).textContent;
   }
   draw();
   requestAnimationFrame(resize);
@@ -181,7 +182,7 @@ layer.onchange = () => {
   stop(); ui.checked = false;
   const node = nodes().find(n => n.dataset.layer === layer.value);
   by("edit-label").hidden = node?.dataset.originalText === undefined;
-  by("edit").value = node?.textContent || "";
+  by("edit").value = liveText(node)?.textContent || "";
   draw();
 };
 by("edit").oninput = e => { edits.set(scene.id + "/" + layer.value, e.target.value); draw(); };
