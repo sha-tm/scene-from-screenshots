@@ -330,3 +330,100 @@ A pixel-identical replacement may be kept to remove the duplicate. Each shared p
 or beat its independently rendered matte in RGB error and changed pixels,
 in addition to the full-frame gates. Otherwise the independent assets remain.
 Near duplicates, ambiguous alignments and textured underlays are not collapsed.
+
+
+## Setting and foreground ownership
+
+For fixed screenshot scenes, inventory every removable family, including
+foreground figures, frames, cards, controls and live labels. UI off is not
+Setting only. Keep the setting as one art node and group each other family
+under its own top-level owner. Complete fitting first, then set `separation`
+on the final scene to audit its complete inventory:
+
+```json
+{"setting":"setting","inferred_mask":"separated/inferred-mask.png",
+ "families":[{"id":"hero","owner":"hero","box":[32,15,160,230]},
+             {"id":"chrome","owner":"chrome","box":[8,6,630,360]}]}
+```
+
+To generate candidates from screenshot pixels, create `plan.json` beside
+the reference and run `KIT separate plan.json separated` into a new directory.
+Choose coarse, native contour points around visibly removable regions.
+Use `underfill` for authored UI/text and `cutout` for separable artwork:
+
+```json
+{"reference":"screen.png","regions":[
+ {"id":"hero","mode":"cutout","points":[[12,52],[62,21],[114,86],[65,193],[17,150]]},
+ {"id":"label","mode":"underfill","points":[[130,43],[204,43],[204,76],[130,76]]}
+]}
+```
+
+For soft figures, add `"edge_px":4` (2–8 pixels) to a cutout. The coarse
+contour protects the opaque core and defines the uncertain range.
+Optional `"holes":[[[x,y],...],...]` mark original visible openings.
+Use disjoint trimaps; low contrast or an opaque edge reaching the
+outer rim causes abstention. Inspect the reported edge over the original.
+
+The runner tests local fill, axis continuation, and a blend favoring
+shorter opposite-edge gaps on a withheld strip of *visible* nearby pixels.
+This tests seams, not hidden truth. Visible pixels outside the inferred
+mask are unchanged. Fully enclose chrome or shadow edges; mark hollow
+frames with narrow strips rather than covering the center. Keep exposed
+setting unresolved if neither visible continuation nor an authorized
+second view gives clean scenery.
+
+In the demo, use **Setting only**, not UI off. Check moved/hidden owners,
+panel-only views with their nested labels, and cutouts on black/white and
+the source-edge overlay. Include each family's full painted footprint.
+Insufficient outside rim makes edge quality uncertain. Native
+ownership evidence is saved in the proof and demo. An unchanged footprint
+fails ownership even when the combined scene matches exactly. A renderer
+cannot judge every ghost or background halo; a draft needs independent visual
+review before acceptance. `KIT archive kit review.zip --draft` explicitly
+exports the unapproved screenshot kit.
+
+## Handoff gate
+
+Run this loop before handing off (not as a suggestion for the next turn):
+
+1. **Freeze.** Keep original screenshots byte-identical. Record the runtime
+   revision and Chromium version; save the first native proof. Do not compare
+   different references, viewport sizes or engines.
+2. **Inspect.** Examine actual native imagery, not just status flags. Setting
+   only must show no foreground or recognizable ghosts. A panel-only view must
+   show its authored shell and live labels, not its portrait or fragments.
+   Hide or move the portrait and inspect its old footprint. Read the
+   source-edge overlay and both neutral mattes at native scale; a missing rim,
+   abrupt cut or halo is evidence against the cutout, not permission to hide it.
+3. **Repair once, then decide.** Target a named setting, ownership or edge
+   failure before cosmetic or score-only fixes. Repair that layer, not the whole scene:
+   rebuild a baked panel shell with an independent CSS/slice primitive; narrow
+   a coarse trimap or mark a supported hole; constrain an overbroad wipe to the
+   occupied envelope. If visible donors do not bracket the gap on the same
+   surface or fail to predict held visible patches, leave that setting
+   region inferred and unresolved. Icon polishing is not a substitute. Compare with
+   `KIT build fix.json new-kit --baseline first-kit/proof.json` and inspect the
+   same isolated views again. Keep the repair only if it resolves the named
+   visual failure, regresses no native view, and preserves unrelated paint.
+   Read `ownership_comparison` for machine findings and their before/after
+   proof images. A null result means no comparable capture, not a cleared
+   check. Inspect visual-only defects against the corresponding images.
+   Otherwise keep the prior bytes as draft or leave the failed layer
+   unresolved; never present a rejected starter as ready.
+4. **Record and deliver.** Save a short handoff with the actual commands used
+   (including install, separation if used, baseline, repair/check and export),
+   input/output paths and per-view before/after scores. For each failed check
+   name the layer, evidence file, keep/revert/unresolved decision and blocker.
+   Include the editable spec and the source inputs it needs, offline demo,
+   proof, and any preparation plan/receipt. A control instead of a real
+   screenshot and an inferred fill instead of true setting must be labeled.
+
+Screenshot archives carry `scene-spec.json` as an authored spec snapshot;
+keep its project inputs alongside it for reruns. If the setting comes from
+`separate`, reference its emitted JSON as `separation.receipt`, e.g.
+`"receipt":"separated/separation.json"`. The kit checks its recorded native
+reference, mask and setting pixels against the chosen assets and includes
+the receipt with the proof. This checks the recorded decoded pixel IDs and
+opaque setting, not command execution, plan authenticity, visual approval
+or cutout identity. If the setting was authored
+instead, say so and do not claim the command ran.

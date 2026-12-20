@@ -40,6 +40,11 @@ jobs:
         run: |
           .venv/bin/python tests/residual_art.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
           .venv/bin/python tests/shared_residual.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
+      - name: Test clean setting, independent ownership and draft export
+        run: |
+          .venv/bin/python tests/separation.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
+          .venv/bin/python tests/trimap.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
+          .venv/bin/python tests/handoff_guard.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
       - name: Test live typography through installed CLI
         run: .venv/bin/python tests/type_fit.py --kit .test-skills/scene-from-screenshots/scripts/kit.py
       - name: Test calibrated text paint and phase through installed CLI

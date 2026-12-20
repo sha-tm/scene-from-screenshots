@@ -14,6 +14,7 @@
   <div class="eyebrow">RESOURCE KIT / REVIEW</div>
   <h1 id="title"></h1>
   <p>Inspect the assembled scene, then test its parts without changing the shipped files.</p>
+  <p id="delivery" hidden><strong>Draft.</strong> Check the isolated setting and artwork before sign-off.</p>
   <nav aria-label="Deliverables"><a href="manifest.json" download>Manifest ↓</a><a href="proof.json" download>Proof data ↓</a><a id="open-scene" target="_blank" rel="noopener">Open assembly ↗</a></nav>
 </header>
 <main>
@@ -23,6 +24,7 @@
     <label>Scene <select id="scene" aria-label="Scene"></select></label>
     <label>Viewport <select id="viewport" aria-label="Viewport"><option value="native">Reference width</option><option value="390">390px preview</option></select></label>
     <label><input type="checkbox" id="ui"> UI off</label>
+    <label id="setting-control" hidden><input type="checkbox" id="setting-only"> Setting only</label>
     <label>Matte <select id="matte" aria-label="Matte"><option value="grid">Checkerboard</option><option value="black">Black</option><option value="white">White</option></select></label>
     <button id="replay" type="button">Replay layers</button>
     <button id="reset" type="button">Reset changes</button>
@@ -45,6 +47,7 @@
   <label>Capture <select id="capture" aria-label="Capture"></select></label>
   <p id="score"></p>
   <div class="cards" id="proof"></div>
+  <div class="cards" id="ownership"></div>
 </section>
 </main>
 </body>
