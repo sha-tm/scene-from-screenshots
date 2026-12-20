@@ -71,7 +71,7 @@ def exercise(root, command, executable, textured=False):
             {"id":"wipe","mode":"underfill","points":[[1,1],[w-2,1],[w-2,h-2],[1,h-2]]}]})
         call("separate",broad,"wipe",expected=1)
         assert not (root/"wipe").exists()
-    assert prepared["status"]=="draft" and len(prepared["visible_holdout_mae"])==3
+    assert prepared["status"]=="draft" and len(prepared["visible_holdout_mae"])==4
     with Image.open(root/"prepared/setting.png") as im:
         cleared=im.convert("RGB")
     with Image.open(root/"prepared/inferred-mask.png") as im:
@@ -105,6 +105,10 @@ def exercise(root, command, executable, textured=False):
     own=proof["ownership"]["scene"]
     assert own["status"]=="review-required" and all(r["removal_changed_pixels"]>0 for r in own["families"])
     assert own["families"][0]["moved_changed_pixels"]>0
+    assert (kit/own["families"][0]["source_overlay"]).is_file()
+    assert own["families"][0]["edge_context"]=="review-required"
+    assert (kit/own["families"][1]["panel_only"]).is_file()
+    assert all(r["outside_owner_significant_pixels"]==0 for r in own["families"])
     assert (kit/own["setting"]["inferred"]).is_file()
     assert all((kit/path).exists() for path in own["files"])
     archived=root/"review.zip"

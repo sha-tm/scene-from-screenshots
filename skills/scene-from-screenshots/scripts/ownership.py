@@ -2,7 +2,7 @@
 from io import BytesIO
 import re
 
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageFilter
 
 
 def require(ok, message):
@@ -124,6 +124,12 @@ def audit(page, out, scene, reference, base):
                       "hidden_reference_changed_pixels": remains,
                       "setting_reference_changed_pixels": setting_delta,
                       "removal_significant_pixels": signal, "findings": []}
+            inside = Image.new("L",baseline.size,255)
+            inside.paste(0,patch)
+            outside_owner = sum(ImageChops.multiply(pixel_magnitude(baseline,hidden),inside).histogram()[7:])
+            record["outside_owner_significant_pixels"] = outside_owner
+            if outside_owner:
+                record["findings"].append("Hiding this owner changes paint outside its declared footprint")
             if not signal:
                 record["findings"].append("Removing the owner does not meaningfully change its declared area")
             if not remains:
@@ -142,10 +148,31 @@ def audit(page, out, scene, reference, base):
             else:
                 record["move_unavailable"] = "Declared area fills the native canvas"
             layer = layers[owner]
+            solo = [key for key in all_ids if key != owner]
             if layer.get("kind") == "art" and not layer.get("children"):
-                solo = [key for key in all_ids if key != owner]
-                for color in ("black", "white"):
-                    _, record[color] = capture(f"family-{i}-{color}", crop=patch, hidden=solo, matte=color)
+                rim = 4
+                area=(max(0,x-rim),max(0,y-rim),min(width,x+w+rim),min(height,y+h+rim))
+                black,record["black"]=capture(f"family-{i}-black",crop=area,hidden=solo,matte="black")
+                white,record["white"]=capture(f"family-{i}-white",crop=area,hidden=solo,matte="white")
+                alpha = ImageChops.invert(pixel_magnitude(black.crop(area),white.crop(area)))
+                edge = ImageChops.subtract(alpha.filter(ImageFilter.MaxFilter(3)),alpha.filter(ImageFilter.MinFilter(3)))
+                rgb = reference.crop(area)
+                outline = Image.new("RGB",rgb.size,"#19e4f0")
+                path = f"{base}-ownership-family-{i}-source-overlay.png"
+                Image.composite(outline,rgb,edge).save(out/path)
+                files.append(path)
+                record["source_overlay"] = path
+                outer = Image.new("L",alpha.size,255)
+                outer.paste(0,(x-area[0],y-area[1],x+w-area[0],y+h-area[1]))
+                alpha_rim = ImageChops.multiply(alpha,outer).point(lambda a: 255 if a>6 else 0)
+                if area != (x-rim,y-rim,x+w+rim,y+h+rim):
+                    record["edge_context"] = "uncertain: insufficient outside rim"
+                elif alpha_rim.getbbox():
+                    record["edge_context"] = "uncertain: visible alpha reaches outside the declared art box"
+                else:
+                    record["edge_context"] = "review-required"
+            elif layer.get("children"):
+                _,record["panel_only"]=capture(f"family-{i}-panel-only",crop=patch,hidden=solo,matte="white")
             records.append(record)
     finally:
         style()

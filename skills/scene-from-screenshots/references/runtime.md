@@ -358,15 +358,24 @@ Use `underfill` for authored UI/text and `cutout` for separable artwork:
 ]}
 ```
 
-The runner compares local fill, horizontal and vertical continuation on a
-withheld strip of *visible* nearby pixels. This is a seam heuristic, not
-hidden texture truth. It leaves visible setting unchanged outside the
-inferred mask. Underfill regions protect live text from entering cutouts.
-Adjust coarse envelopes or abstain when uncertain; an authorized second
-view may contain better visible setting.
+For soft figures, add `"edge_px":4` (2–8 pixels) to a cutout. The coarse
+contour protects the opaque core and defines the uncertain range.
+Optional `"holes":[[[x,y],...],...]` mark original visible openings.
+Use disjoint trimaps; low contrast or an opaque edge reaching the
+outer rim causes abstention. Inspect the reported edge over the original.
 
-In the demo, use **Setting only**, not UI off; check hidden and moved owners
-against reference and look at isolated artwork on black and white. Native
+The runner tests local fill, axis continuation, and a blend favoring
+shorter opposite-edge gaps on a withheld strip of *visible* nearby pixels.
+This tests seams, not hidden truth. Visible pixels outside the inferred
+mask are unchanged. Fully enclose chrome or shadow edges; mark hollow
+frames with narrow strips rather than covering the center. Keep exposed
+setting unresolved if neither visible continuation nor an authorized
+second view gives clean scenery.
+
+In the demo, use **Setting only**, not UI off. Check moved/hidden owners,
+panel-only views with their nested labels, and cutouts on black/white and
+the source-edge overlay. Include each family's full painted footprint.
+Insufficient outside rim makes edge quality uncertain. Native
 ownership evidence is saved in the proof and demo. An unchanged footprint
 fails ownership even when the combined scene matches exactly. A renderer
 cannot judge every ghost or background halo; a draft needs independent visual

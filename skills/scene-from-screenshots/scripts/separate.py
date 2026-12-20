@@ -33,11 +33,12 @@ def interpolate(image, mask, backup, vertical=False):
     """Interpolate along scanline runs bracketed by visible painted edges."""
     if vertical:
         op = Image.Transpose.TRANSPOSE
-        return interpolate(image.transpose(op),mask.transpose(op),backup.transpose(op)).transpose(op)
+        return tuple(v.transpose(op) for v in interpolate(image.transpose(op),mask.transpose(op),backup.transpose(op)))
     w,h=image.size
     binary=mask.tobytes()
     rgb=image.tobytes()
     out=bytearray(backup.tobytes())
+    weight=bytearray(w*h)
     for y in range(h):
         row=y*w
         x=0
@@ -53,20 +54,22 @@ def interpolate(image, mask, backup, vertical=False):
             a=(row+start-1)*3
             b=(row+x)*3
             n=x-start+1
+            weight[row+start:row+x]=bytes([max(1,255//n)])*(n-1)
             for j in range(1,n):
                 i=a+3*j
                 for c in range(3):
                     out[i+c]=((n-j)*rgb[a+c]+j*rgb[b+c]+n//2)//n
-    return Image.frombytes("RGB",image.size,bytes(out))
+    return Image.frombytes("RGB",image.size,bytes(out)),Image.frombytes("L",image.size,bytes(weight))
 
 
 def candidates(image, mask):
     base=spread(image,mask)
-    return {
-        "local-average":base,
-        "horizontal":interpolate(image,mask,base),
-        "vertical":interpolate(image,mask,base,vertical=True),
-    }
+    horizontal, hw=interpolate(image,mask,base)
+    vertical, vw=interpolate(image,mask,base,vertical=True)
+    total=ImageChops.add(hw,vw).point(lambda x:max(1,x))
+    ratio=ImageMath.lambda_eval(lambda i: i["x"]*255/i["total"], x=hw, total=total).convert("L")
+    mixed=Image.composite(horizontal,vertical,ratio)
+    return {"local-average":base, "horizontal":horizontal, "vertical":vertical, "cross-axis":mixed}
 
 
 def underpaint(image, mask):
@@ -125,48 +128,74 @@ def run(plan, output, *, local, ident):
     guard=mask.copy()
     cuts={}
     declared=set()
+    def polygon(points):
+        if (not isinstance(points,list) or not 3<=len(points)<=80 or any(not isinstance(p,list) or len(p)!=2
+                or any(type(v) is not int for v in p) or not 0<=p[0]<w or not 0<=p[1]<h for p in points)):
+            raise ValueError("Use native integer contour points inside the screenshot")
+        layer=Image.new("L",image.size)
+        ImageDraw.Draw(layer).polygon([tuple(p) for p in points],fill=255)
+        return layer
+
+    supports=[]
     for region in regions:
         key=ident(region["id"])
         mode=region["mode"]
-        pts=region["points"]
-        if (key in declared or mode not in {"cutout","underfill"} or not isinstance(pts,list)
-                or not 3<=len(pts)<=80 or any(not isinstance(p,list) or len(p)!=2
-                or any(type(v) is not int for v in p) or not 0<=p[0]<w or not 0<=p[1]<h for p in pts)):
-            raise ValueError("Use unique mode/id and native integer contour points inside the screenshot")
+        edge=region.get("edge_px",0)
+        holes=region.get("holes",[])
+        if (key in declared or mode not in {"cutout","underfill"} or type(edge) is not int
+                or not (edge==0 or 2<=edge<=8) or not isinstance(holes,list) or len(holes)>12
+                or (mode=="underfill" and (holes or edge))):
+            raise ValueError("Require unique region IDs, valid mode, and optional cutout edge_px of 2–8")
         declared.add(key)
-        layer=Image.new("L",image.size)
-        ImageDraw.Draw(layer).polygon([tuple(p) for p in pts],fill=255)
+        layer=polygon(region["points"])
         if layer.histogram()[255]<16:
             raise ValueError(f"Envelope is too small: {key}")
-        mask=ImageChops.lighter(mask,layer)
+        exclusion=Image.new("L",image.size)
+        for hole in holes:
+            shape=polygon(hole)
+            if ImageChops.subtract(shape,layer).getbbox():
+                raise ValueError("Declared holes must be inside their contour")
+            exclusion=ImageChops.lighter(exclusion,shape)
         if mode=="cutout":
-            if any(ImageChops.multiply(layer,other).getbbox() for other in cuts.values()):
-                raise ValueError("Overlapping cutouts need disjoint visible contours")
-            cuts[key]=layer
+            support=layer.filter(ImageFilter.MaxFilter(2*edge+1)) if edge else layer
+            if any(ImageChops.multiply(support,other).getbbox() for other in supports):
+                raise ValueError("Cutouts have overlapping trimaps; narrow their contours or edge widths")
+            supports.append(support)
+            cuts[key]=(layer,edge,exclusion)
         else:
             guard=ImageChops.lighter(guard,layer)
-    mask=mask.filter(ImageFilter.MaxFilter(5))
+        margin=max(2,edge)
+        cover=layer.filter(ImageFilter.MaxFilter(2*margin+1))
+        if holes:
+            cover=ImageChops.subtract(cover,exclusion.filter(ImageFilter.MinFilter(5)))
+        mask=ImageChops.lighter(mask,cover)
     if mask.histogram()[255]>.72*w*h:
         raise ValueError("Too little visible setting; narrow the envelopes or provide an authorized clean plate")
     setting,method,scores=underpaint(image,mask)
     extracted={}
     blocked=guard.filter(ImageFilter.MaxFilter(3))
-    for key,layer in cuts.items():
-        # Keep a closed, conservative alpha fringe inside the proven underfill margin.
+    for key,(layer,edge,holes) in cuts.items():
+        exclusion=ImageChops.lighter(blocked,holes)
         soft=layer.filter(ImageFilter.GaussianBlur(.65)).point(lambda a: 0 if a<5 else 255 if a>252 else a)
-        matte=ImageChops.subtract(soft,blocked)
-        box,art=carve(image,matte,setting,blocked)
-        extracted[key]=(box,art)
+        matte=ImageChops.subtract(soft,exclusion)
+        evidence={"decision":"coarse-only"}
+        if edge:
+            from trimap import refine
+            refined,evidence=refine(image,setting,layer,exclusion,edge)
+            if refined is not None:
+                matte=refined
+        box,art=carve(image,matte,setting,exclusion)
+        extracted[key]=(box,art,evidence)
     output.mkdir()
     setting.save(output/"setting.png")
     mask.save(output/"inferred-mask.png")
     result={"status":"draft","setting":"setting.png","inferred_mask":"inferred-mask.png",
             "method":method,"visible_holdout_mae":scores,"inferred_pixels":mask.histogram()[255],
             "note":"Covered setting and matte edges are inferred, not recovered source pixels. Review setting and mattes visually.","cutouts":{}}
-    for key,(box,art) in extracted.items():
+    for key,(box,art,evidence) in extracted.items():
         x,y,r,b=box
         file=key+"-cutout.png"
         art.save(output/file)
-        result["cutouts"][key]={"file":file,"box":[x,y,r-x,b-y]}
+        result["cutouts"][key]={"file":file,"box":[x,y,r-x,b-y],"edge":evidence}
     (output/"separation.json").write_text(json.dumps(result,indent=2)+"\n",encoding="utf-8")
     return result
