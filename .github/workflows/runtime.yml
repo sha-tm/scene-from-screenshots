@@ -28,6 +28,8 @@ jobs:
         run: |
           python skills/scene-from-screenshots/scripts/install.py --venv .venv --skills-dir .test-skills
           .venv/bin/scene-kit doctor
+      - name: Verify project-only skill discovery and collision handling
+        run: .venv/bin/python tests/project_install.py
       - name: Build, test and export the example
         run: .venv/bin/python tests/smoke.py --keep example-output
       - name: Test shared fitting through installed CLI

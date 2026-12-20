@@ -1,5 +1,7 @@
 # Scene from screenshots
 
+**Using Codex, Cursor, or Claude Code?** Start with [INSTALL.md](INSTALL.md) and attach your original screenshots.
+
 Prepare a **reusable webpage kit and review demo** from one or more screenshots.
 No original page or source code is required. The model decides what belongs
 on each layer; checked-in tooling turns that spec into reproducible files.
